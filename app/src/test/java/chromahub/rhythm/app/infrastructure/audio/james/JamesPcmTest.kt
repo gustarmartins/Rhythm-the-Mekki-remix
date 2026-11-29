@@ -13,7 +13,7 @@ class JamesPcmTest {
         <string name="dsp.masterswitch.limrelease">80</string>$extra</map>"""
 
     @Test fun savedGainAndLinkedLimiterPreserveStereoImage() {
-        val p = JamesPcm(JamesProfile.parse(xml(-6.0, -12.0)), 48000, 2)
+        val p = JamesPcm(JamesDesign(JamesProfile.parse(xml(-6.0, -12.0)), 48000), 2)
         val quiet = doubleArrayOf(.1, -.05)
         p.processFrame(quiet)
         assertEquals(.1 * 10.0.pow(-6.0/20), quiet[0], 1e-10)
@@ -37,7 +37,7 @@ class JamesPcmTest {
         assertEquals(listOf("convolver"), p.omitted)
         for (rate in listOf(44100, 48000, 96000)) {
             fun response(hz: Int): Double {
-                val dsp = JamesPcm(p, rate, 2)
+                val dsp = JamesPcm(JamesDesign(p, rate), 2)
                 var power = 0.0
                 val frame = DoubleArray(2)
                 repeat(rate) { i ->
@@ -51,6 +51,18 @@ class JamesPcmTest {
             }
             assertEquals(-8.0, response(40), .1)
             assertEquals(4.0, response(10000), .1)
+        }
+    }
+    @Test fun fitsAlternatingAdjacentControlPointsAtEachSampleRate() {
+        val p = JamesProfile.parse(xml(extra = """<boolean name="dsp.tone.enable" value="true"/>
+            <string name="dsp.tone.eq.custom">63;100;160;250;400;630;1000;4;-3;2;-2;5;-4;1</string>"""))
+        for (rate in listOf(44100, 48000, 96000)) {
+            val d = JamesDesign(p, rate)
+            for (point in p.tone) {
+                val w = 2*PI*point.hz/rate
+                val actual = 20*log10(d.scale) + d.sections.sumOf { it.responseDb(cos(w), sin(w)) }
+                assertEquals("at ${point.hz} Hz / $rate", point.db, actual, .05)
+            }
         }
     }
     @Test fun invalidXmlAndCurvesCannotReplaceAValidPreset() {

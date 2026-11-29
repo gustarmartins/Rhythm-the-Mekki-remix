@@ -9,8 +9,22 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import androidx.car.app.connection.CarConnection
 import androidx.lifecycle.Observer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/** Coefficients are prepared once per stream rate, outside Media3's render threads. */
+internal class JamesDesignCache(val profile: JamesProfile, private val worker: Executor) {
+    private val results = ConcurrentHashMap<Int, JamesDesign>()
+    private val pending = ConcurrentHashMap.newKeySet<Int>()
+    fun forRate(rate: Int): JamesDesign? {
+        results[rate]?.let { return it }
+        if (pending.add(rate)) worker.execute { results[rate] = JamesDesign(profile, rate) }
+        return null
+    }
+}
 
 internal enum class JamesScope { OFF, PROJECTION, ALL }
 internal data class JamesMeter(val profile: JamesProfile, val at: Long, val rate: Int, val channels: Int, val frames: Int)
@@ -23,7 +37,7 @@ internal data class JamesSelection(
 }
 
 /** Only the user-picked public preset is cached. Never opens another app's private preferences. */
-internal class JamesLibrary private constructor(context: Context) {
+internal class JamesLibrary private constructor(context: Context) : JamesPlaybackSource {
     private val prefs = context.getSharedPreferences("rhythm_james_presets", Context.MODE_PRIVATE)
     private val car by lazy { CarConnection(context).type }
     private val main = Handler(Looper.getMainLooper())
@@ -34,9 +48,16 @@ internal class JamesLibrary private constructor(context: Context) {
         }.getOrNull() }
     ))
     val selection = selected.asStateFlow()
+    override val activeProfile: JamesProfile? get() = selection.value.active
+    private val designWorker = Executors.newSingleThreadExecutor()
+    private var cache: JamesDesignCache? = null
+    @Synchronized override fun designs(profile: JamesProfile): JamesDesignCache {
+        return cache?.takeIf { it.profile === profile }
+            ?: JamesDesignCache(profile, designWorker).also { cache = it }
+    }
     @Volatile var meter: JamesMeter? = null
         private set
-    fun rendered(profile: JamesProfile, rate: Int, channels: Int, frames: Int) {
+    override fun rendered(profile: JamesProfile, rate: Int, channels: Int, frames: Int) {
         meter = JamesMeter(profile, SystemClock.elapsedRealtime(), rate, channels, frames)
     }
     private val carObserver = Observer<Int> { value ->

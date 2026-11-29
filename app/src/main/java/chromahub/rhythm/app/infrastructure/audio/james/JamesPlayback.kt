@@ -3,10 +3,18 @@ package chromahub.rhythm.app.infrastructure.audio.james
 
 import kotlin.math.roundToInt
 
+internal interface JamesPlaybackSource {
+    val activeProfile: JamesProfile?
+    fun designs(profile: JamesProfile): JamesDesignCache
+    fun rendered(profile: JamesProfile, rate: Int, channels: Int, frames: Int)
+}
+
 /** A/B decks have independent filter and limiter history. Nothing reads storage on the audio thread. */
-internal class JamesPlayback(private val library: JamesLibrary) {
+internal class JamesPlayback(private val library: JamesPlaybackSource) {
     private var countedFrames = 0
     private var target: JamesProfile? = null
+    private var requested: JamesProfile? = null
+    private var designs: JamesDesignCache? = null
     private var renderer: JamesPcm? = null
     private var previous: JamesPcm? = null
     private var rate = 0
@@ -15,9 +23,11 @@ internal class JamesPlayback(private val library: JamesLibrary) {
     private var fade = 0
     private var fadeLength = 1
 
-    fun bypassed() = library.selection.value.active == null && renderer == null && fade == 0
+    fun bypassed() = library.activeProfile == null && renderer == null && fade == 0
     fun reset() {
         countedFrames = 0
+        requested = null
+        designs = null
         target = null
         renderer = null
         previous = null
@@ -25,7 +35,7 @@ internal class JamesPlayback(private val library: JamesLibrary) {
         rate = 0
     }
     fun process(samples: ShortArray, count: Int, sampleRate: Int, channels: Int) {
-        val profile = library.selection.value.active
+        val profile = library.activeProfile
         if (rate != sampleRate || frame.size != channels) {
             reset()
             rate = sampleRate
@@ -33,11 +43,17 @@ internal class JamesPlayback(private val library: JamesLibrary) {
             oldFrame = DoubleArray(channels)
             fadeLength = (rate / 100).coerceAtLeast(1)
         }
-        if (profile !== target) {
+        if (requested !== profile) {
+            requested = profile
+            designs = profile?.let { library.designs(it) }
+        }
+        val design = designs?.forRate(rate)
+        val ready = profile.takeIf { design != null }
+        if (ready !== target) {
             countedFrames = 0
             previous = renderer
-            target = profile
-            renderer = profile?.let { JamesPcm(it, rate, channels) }
+            target = ready
+            renderer = design?.let { JamesPcm(it, channels) }
             fade = fadeLength
         }
         if (renderer == null && fade == 0) return
@@ -57,10 +73,10 @@ internal class JamesPlayback(private val library: JamesLibrary) {
             if (fade > 0 && --fade == 0) previous = null
             i += channels
         }
-        if (profile != null) {
+        if (ready != null) {
             countedFrames += count / channels
             if (countedFrames >= rate) {
-                library.rendered(profile, rate, channels, countedFrames)
+                library.rendered(ready, rate, channels, countedFrames)
                 countedFrames = 0
             }
         }
