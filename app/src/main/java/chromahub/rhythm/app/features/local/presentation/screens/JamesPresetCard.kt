@@ -50,10 +50,10 @@ internal fun JamesPresetCard() {
             Text(state.preset?.name ?: stringResource(R.string.james_choose_hint))
             if (state.preset != null) {
                 val active = state.active
-                var meter by remember(active) { mutableStateOf<JamesMeter?>(null) }
-                LaunchedEffect(active) {
+                var meter by remember(active, state.songMatching) { mutableStateOf<JamesMeter?>(null) }
+                LaunchedEffect(active, state.songMatching) {
                     if (active != null) while (true) {
-                        meter = library.meter?.takeIf { it.profile === active && SystemClock.elapsedRealtime() - it.at < 2500 }
+                        meter = library.meter?.takeIf { (it.profile === active || state.songMatching) && SystemClock.elapsedRealtime() - it.at < 2500 }
                         delay(1000)
                     }
                 }
@@ -63,7 +63,13 @@ internal fun JamesPresetCard() {
                     state.scope == JamesScope.PROJECTION -> R.string.james_waiting_projection
                     else -> R.string.james_off
                 }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(stringResource(R.string.james_song_matching), Modifier.weight(1f))
+                    Switch(checked = state.songMatching, onCheckedChange = library::setSongMatching)
+                }
                 val recent = meter
+                if (state.songMatching && recent != null && recent.name.isNotBlank())
+                    Text(recent.name, style = MaterialTheme.typography.bodySmall)
                 Text(if (recent == null) stringResource(status) else stringResource(R.string.james_rendered,
                     recent.rate, recent.channels, recent.frames), style = MaterialTheme.typography.bodySmall)
                 var modes by remember { mutableStateOf(false) }

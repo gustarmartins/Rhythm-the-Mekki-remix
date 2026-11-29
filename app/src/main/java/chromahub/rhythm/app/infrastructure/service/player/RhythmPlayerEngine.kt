@@ -10,6 +10,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import chromahub.rhythm.app.infrastructure.audio.james.JamesLibrary
+import chromahub.rhythm.app.infrastructure.audio.james.JamesSongDeck
 import chromahub.rhythm.app.infrastructure.audio.james.JamesPlayback
 import android.util.Log
 import androidx.annotation.OptIn
@@ -90,6 +91,7 @@ class RhythmPlayerEngine(
     }
 
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var songDeckJobs = emptyList<Job>()
     private val jamesLibrary = JamesLibrary.get(context)
     private var transitionJob: Job? = null
     @Volatile
@@ -249,10 +251,13 @@ class RhythmPlayerEngine(
             try { playerB.release() } catch (_: Exception) {}
         }
 
+        songDeckJobs.forEach { it.cancel() }
+        val aJames = JamesSongDeck(jamesLibrary)
+        val bJames = JamesSongDeck(jamesLibrary)
         // Instantiate child processors for Player A
         val aBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
         val aSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val aMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(jamesLibrary) }
+        val aMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(aJames) }
         val aReplayGain = ReplayGainAudioProcessor()
         playerABassBoost = aBass
         playerASpatialization = aSpatial
@@ -262,7 +267,7 @@ class RhythmPlayerEngine(
         // Instantiate child processors for Player B
         val bBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
         val bSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val bMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(jamesLibrary) }
+        val bMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(bJames) }
         val bReplayGain = ReplayGainAudioProcessor()
         playerBBassBoost = bBass
         playerBSpatialization = bSpatial
@@ -277,6 +282,7 @@ class RhythmPlayerEngine(
         playerA = buildPlayer(handleAudioFocus = false, bassProcessor = aBass, spatialProcessor = aSpatial, monoProcessor = aMono, replayGainProcessor = aReplayGain)
         playerB = buildPlayer(handleAudioFocus = false, bassProcessor = bBass, spatialProcessor = bSpatial, monoProcessor = bMono, replayGainProcessor = bReplayGain)
 
+        songDeckJobs = listOf(aJames.observe(playerA, scope), bJames.observe(playerB, scope))
         applyPlaybackRate(appSettings.playbackRate.value)
 
         val initVolume = if (appSettings.useSystemVolume.value) 1.0f else appSettings.appVolume.value

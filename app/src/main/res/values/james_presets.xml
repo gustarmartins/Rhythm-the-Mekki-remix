@@ -16,4 +16,5 @@
     <string name="james_curve_summary">Rhythm EQ: %1$d tone points, %2$d GraphicEQ points. Saved gain %3$s dB. Peak limiter %4$s dB, release %5$s ms.</string>
     <string name="james_omitted">These enabled JamesDSP stages are omitted in Rhythm: %1$s.</string>
     <string name="james_rendered">Processing %1$d Hz · %2$d ch · %3$d frames in the last sample</string>
+    <string name="james_song_matching">Match presets to the playing song</string>
 </resources>
