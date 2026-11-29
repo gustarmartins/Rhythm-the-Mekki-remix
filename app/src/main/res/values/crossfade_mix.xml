@@ -1,7 +1,7 @@
 <resources>
     <string name="mix_transitions">Crossfade mix</string>
     <string name="mix_analyze">Analyze local audio for smart crossfade</string>
-    <string name="mix_explanation">Rhythm samples the ending and the next intro. Quiet edges allow a longer overlap, up to your crossfade duration. Streams use your regular duration.</string>
+    <string name="mix_explanation">Rhythm samples the ending and the next intro. Quiet edges allow a longer overlap, up to your crossfade duration. Streams and surround tracks use your regular duration.</string>
     <string name="mix_disabled">Enable Crossfade in Playback settings to use these controls.</string>
     <string name="mix_shape">Fade shape · %1$s</string>
     <string name="mix_linear">Linear</string>

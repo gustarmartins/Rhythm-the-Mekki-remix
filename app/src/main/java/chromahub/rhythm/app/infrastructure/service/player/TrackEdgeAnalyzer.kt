@@ -18,9 +18,12 @@ import kotlin.math.sqrt
 
 /** Reads only seekable local files. All I/O, codec work and envelope building run on the IO dispatcher. */
 internal class TrackEdgeAnalyzer(private val context: Context) {
+    private companion object {
+        val LOCAL_PROVIDERS = setOf("media", "com.android.externalstorage.documents", "com.android.providers.media.documents")
+    }
     private val cache = LruCache<String, DoubleArray>(64)
     suspend fun edge(uri: Uri?, end: Boolean): DoubleArray? {
-        if (uri == null || !(uri.scheme == "file" || uri.scheme == "content" && uri.authority == "media")) return null
+        if (uri == null || !(uri.scheme == "file" || uri.scheme == "content" && uri.authority in LOCAL_PROVIDERS)) return null
         val coroutine = currentCoroutineContext()
         try {
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
@@ -36,6 +39,9 @@ internal class TrackEdgeAnalyzer(private val context: Context) {
                     } ?: return null
                     extractor.selectTrack(index)
                     val format = extractor.getTrackFormat(index)
+                    // Keep immersive tracks on the playback decoder alone. A second 5.1 AAC
+                    // decode during projection repeatedly terminated the analyzer on the FE.
+                    if (format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) !in 1..2) return null
                     val duration = format.getLong(MediaFormat.KEY_DURATION)
                     if (duration < 300_000) return null
                     val width = minOf(12_000_000L, duration)
