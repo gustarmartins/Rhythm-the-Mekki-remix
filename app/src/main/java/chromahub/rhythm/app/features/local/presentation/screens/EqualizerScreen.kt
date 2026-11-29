@@ -1260,6 +1260,7 @@ fun EqualizerScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            item(key = "crossfade-mix") { chromahub.rhythm.app.shared.presentation.screens.settings.CrossfadeMixControls(appSettings) }
             item(key = "james-presets") { JamesPresetCard() }
             if (isTablet) {
                 item {

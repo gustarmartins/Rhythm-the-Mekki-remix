@@ -164,6 +164,7 @@ fun CrossfadeSettingsScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 24.dp)
         ) {
+            item { CrossfadeMixControls(appSettings) }
             item(key = "crossfade_controls") {
                 AnimatedVisibility(
                     visible = crossfade && !isOffloadEnforced && !isBitPerfect,

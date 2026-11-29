@@ -776,6 +776,21 @@ class AppSettings private constructor(context: Context) {
     private val _crossfade = MutableStateFlow(prefs.getBoolean(KEY_CROSSFADE, true))
     val crossfade: StateFlow<Boolean> = _crossfade.asStateFlow()
 
+    private val _smartCrossfade = MutableStateFlow(prefs.getBoolean("smart_crossfade", false))
+    val smartCrossfade = _smartCrossfade.asStateFlow()
+    fun setSmartCrossfade(enabled: Boolean) {
+        prefs.edit { putBoolean("smart_crossfade", enabled) }
+        _smartCrossfade.value = enabled
+    }
+
+    private fun savedFadeCurve() = Curve.entries.find { it.name == prefs.getString("fade_curve", null) } ?: Curve.EQUAL_POWER
+    private val _fadeCurve = MutableStateFlow(savedFadeCurve())
+    val fadeCurve = _fadeCurve.asStateFlow()
+    fun setFadeCurve(curve: Curve) {
+        prefs.edit { putString("fade_curve", curve.name) }
+        _fadeCurve.value = curve
+    }
+
     private val _crossfadeDuration = MutableStateFlow(prefs.getFloat(KEY_CROSSFADE_DURATION, 4f))
     val crossfadeDuration: StateFlow<Float> = _crossfadeDuration.asStateFlow()
 
@@ -5970,6 +5985,8 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         // Playback Settings
         _gaplessPlayback.value = prefs.getBoolean(KEY_GAPLESS_PLAYBACK, true)
         _crossfade.value = prefs.getBoolean(KEY_CROSSFADE, true)
+        _smartCrossfade.value = prefs.getBoolean("smart_crossfade", false)
+        _fadeCurve.value = savedFadeCurve()
         _crossfadeDuration.value = prefs.getFloat(KEY_CROSSFADE_DURATION, 4f)
         _crossfadeRepeatOne.value = prefs.getBoolean(KEY_CROSSFADE_REPEAT_ONE, true)
         _audioNormalization.value = prefs.getBoolean(KEY_AUDIO_NORMALIZATION, true)

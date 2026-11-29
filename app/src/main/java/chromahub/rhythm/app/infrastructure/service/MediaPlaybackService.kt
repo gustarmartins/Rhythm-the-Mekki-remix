@@ -1253,7 +1253,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         reconcileMediaDisplayLyricsLoop()
         
         // Initialize transition controller for crossfade scheduling
-        transitionController = TransitionController(rhythmPlayerEngine, appSettings)
+        transitionController = TransitionController(rhythmPlayerEngine, appSettings, this)
         transitionController.initialize()
         
         // Apply current settings
@@ -3411,6 +3411,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val settings = TransitionSettings(
                 mode = TransitionMode.OVERLAP,
                 durationMs = skipDuration,
+                curveIn = appSettings.fadeCurve.value,
+                curveOut = appSettings.fadeCurve.value,
                 isManualSkip = true,
                 isSkipPrevious = computedSkipPrevious
             )

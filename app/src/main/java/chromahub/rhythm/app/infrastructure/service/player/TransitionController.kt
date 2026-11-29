@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 class TransitionController(
     private val engine: RhythmPlayerEngine,
     private val appSettings: AppSettings,
+    context: android.content.Context,
 ) {
     companion object {
         private const val TAG = "TransitionController"
@@ -57,6 +58,7 @@ class TransitionController(
         CLEANUP
     }
 
+    private val analyzer = TrackEdgeAnalyzer(context.applicationContext)
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var transitionListener: Player.Listener? = null
     private var transitionSchedulerJob: Job? = null
@@ -255,7 +257,7 @@ class TransitionController(
             }
         }
         scope.launch {
-            appSettings.crossfadeDuration.collect { duration ->
+            kotlinx.coroutines.flow.combine(appSettings.crossfadeDuration, appSettings.smartCrossfade) { duration, smart -> duration to smart }.collect { (duration, _) ->
                 Log.d(TAG, "Crossfade duration changed: $duration s")
                 if (!isInDestructiveState() && appSettings.crossfade.value) {
                     engine.masterPlayer.currentMediaItem?.let { scheduleTransitionFor(it) }
@@ -425,7 +427,18 @@ class TransitionController(
             if (!isActive || !isLatestSchedule(generation, expectedMediaId, player)) return@launch
 
             val speed = player.playbackParameters.speed
-            val window = CrossfadeWindow.forTrack(duration, speed, settings.durationMs)
+            val outgoing = currentMediaItem.localConfiguration?.uri
+            val incoming = nextMediaItem.localConfiguration?.uri
+            val remaining = playbackTimeMs(duration - player.currentPosition, speed)
+            val analyzedMs = if (appSettings.smartCrossfade.value && remaining > settings.durationMs + 9_000L) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val tail = analyzer.edge(outgoing, end = true) ?: return@withContext settings.durationMs
+                    val head = analyzer.edge(incoming, end = false) ?: return@withContext settings.durationMs
+                    SmartOverlap.duration(tail, head, settings.durationMs, speed)
+                }
+            } else settings.durationMs
+            if (!isActive || !isLatestSchedule(generation, expectedMediaId, player)) return@launch
+            val window = CrossfadeWindow.forTrack(duration, speed, analyzedMs)
             if (window == null) {
                 engine.setPauseAtEndOfMediaItems(false)
                 return@launch
@@ -476,7 +489,8 @@ class TransitionController(
                 setState(TransitionState.TRANSITIONING)
                 Log.d(TAG, "FIRING TRANSITION NOW!")
                 engine.setPauseAtEndOfMediaItems(true)
-                engine.performTransition(settings.copy(durationMs = fadeMs.toInt()))
+                val curve = appSettings.fadeCurve.value
+                engine.performTransition(settings.copy(durationMs = fadeMs.toInt(), curveIn = curve, curveOut = curve))
                 watchForTransitionCompletion(generation)
             } else {
                 Log.d(TAG, "Job cancelled before firing.")
