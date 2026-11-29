@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.audio
 
+import chromahub.rhythm.app.infrastructure.audio.james.JamesPlayback
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,13 @@ import androidx.media3.common.util.UnstableApi
  */
 @OptIn(UnstableApi::class)
 class RhythmMonoAudioProcessor : RhythmAudioProcessor() {
+
+    internal var jamesPlayback: JamesPlayback? = null
+
+    override fun flush() {
+        super.flush()
+        jamesPlayback?.reset()
+    }
 
     companion object {
         private const val TAG = "RhythmMonoAudio"
@@ -45,11 +53,15 @@ class RhythmMonoAudioProcessor : RhythmAudioProcessor() {
     override fun isEnabled(): Boolean = parentProcessor?.isEnabled() ?: enabled
 
     override fun isBypassed(): Boolean {
-        return !isEnabled() || channelCount != 2
+        return (!isEnabled() || channelCount != 2) && jamesPlayback?.bypassed() != false
     }
 
     override fun processSamples(samples: ShortArray, sampleCount: Int) {
-        if (!isEnabled() || channelCount != 2) return
+        if (isEnabled() && channelCount == 2) downmix(samples, sampleCount)
+        jamesPlayback?.process(samples, sampleCount, sampleRate, channelCount)
+    }
+
+    private fun downmix(samples: ShortArray, sampleCount: Int) {
 
         // Process stereo pairs (L, R, L, R, ...)
         for (i in 0 until sampleCount - 1 step 2) {

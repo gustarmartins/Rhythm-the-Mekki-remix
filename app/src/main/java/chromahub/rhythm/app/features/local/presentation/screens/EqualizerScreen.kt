@@ -1260,6 +1260,7 @@ fun EqualizerScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            item(key = "james-presets") { JamesPresetCard() }
             if (isTablet) {
                 item {
                     if (isEqualizerEnabled) {

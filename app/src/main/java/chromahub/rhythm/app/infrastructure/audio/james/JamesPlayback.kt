@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package chromahub.rhythm.app.infrastructure.audio.james
+
+import kotlin.math.roundToInt
+
+/** A/B decks have independent filter and limiter history. Nothing reads storage on the audio thread. */
+internal class JamesPlayback(private val library: JamesLibrary) {
+    private var countedFrames = 0
+    private var target: JamesProfile? = null
+    private var renderer: JamesPcm? = null
+    private var previous: JamesPcm? = null
+    private var rate = 0
+    private var frame = DoubleArray(0)
+    private var oldFrame = DoubleArray(0)
+    private var fade = 0
+    private var fadeLength = 1
+
+    fun bypassed() = library.selection.value.active == null && renderer == null && fade == 0
+    fun reset() {
+        countedFrames = 0
+        target = null
+        renderer = null
+        previous = null
+        fade = 0
+        rate = 0
+    }
+    fun process(samples: ShortArray, count: Int, sampleRate: Int, channels: Int) {
+        val profile = library.selection.value.active
+        if (rate != sampleRate || frame.size != channels) {
+            reset()
+            rate = sampleRate
+            frame = DoubleArray(channels)
+            oldFrame = DoubleArray(channels)
+            fadeLength = (rate / 100).coerceAtLeast(1)
+        }
+        if (profile !== target) {
+            countedFrames = 0
+            previous = renderer
+            target = profile
+            renderer = profile?.let { JamesPcm(it, rate, channels) }
+            fade = fadeLength
+        }
+        if (renderer == null && fade == 0) return
+        var i = 0
+        while (i + channels <= count) {
+            for (ch in frame.indices) frame[ch] = samples[i+ch].toDouble()/32768
+            if (fade > 0) {
+                frame.copyInto(oldFrame)
+                previous?.processFrame(oldFrame)
+            }
+            renderer?.processFrame(frame)
+            val oldWeight = fade.toDouble()/fadeLength
+            for (ch in frame.indices) {
+                val x = if (fade == 0) frame[ch] else oldFrame[ch]*oldWeight + frame[ch]*(1-oldWeight)
+                samples[i+ch] = (x*32768).roundToInt().coerceIn(-32768,32767).toShort()
+            }
+            if (fade > 0 && --fade == 0) previous = null
+            i += channels
+        }
+        if (profile != null) {
+            countedFrames += count / channels
+            if (countedFrames >= rate) {
+                library.rendered(profile, rate, channels, countedFrames)
+                countedFrames = 0
+            }
+        }
+    }
+}

@@ -9,6 +9,8 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import chromahub.rhythm.app.infrastructure.audio.james.JamesLibrary
+import chromahub.rhythm.app.infrastructure.audio.james.JamesPlayback
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -88,6 +90,7 @@ class RhythmPlayerEngine(
     }
 
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val jamesLibrary = JamesLibrary.get(context)
     private var transitionJob: Job? = null
     @Volatile
     private var transitionRunning = false
@@ -249,7 +252,7 @@ class RhythmPlayerEngine(
         // Instantiate child processors for Player A
         val aBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
         val aSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val aMono = monoProcessor?.let { RhythmMonoAudioProcessor().apply { setParent(it) } }
+        val aMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(jamesLibrary) }
         val aReplayGain = ReplayGainAudioProcessor()
         playerABassBoost = aBass
         playerASpatialization = aSpatial
@@ -259,7 +262,7 @@ class RhythmPlayerEngine(
         // Instantiate child processors for Player B
         val bBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
         val bSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val bMono = monoProcessor?.let { RhythmMonoAudioProcessor().apply { setParent(it) } }
+        val bMono = RhythmMonoAudioProcessor().apply { setParent(monoProcessor); jamesPlayback = JamesPlayback(jamesLibrary) }
         val bReplayGain = ReplayGainAudioProcessor()
         playerBBassBoost = bBass
         playerBSpatialization = bSpatial
@@ -311,6 +314,7 @@ class RhythmPlayerEngine(
 
         // Reactively update track selection parameters when settings change
         scope.launch {
+            launch { jamesLibrary.selection.collect { updateTrackSelectionParameters() } }
             launch { appSettings.crossfade.collect { updateTrackSelectionParameters() } }
             launch { appSettings.equalizerEnabled.collect { updateTrackSelectionParameters() } }
             launch { appSettings.replayGain.collect { updateTrackSelectionParameters() } }
@@ -939,7 +943,7 @@ class RhythmPlayerEngine(
 
         val isSkipSilenceEnabled = appSettings.skipSilenceEnabled.value
 
-        val isOffloadSupported = appSettings.isAudioOffloadActive.value &&
+        val isOffloadSupported = appSettings.isAudioOffloadActive.value && jamesLibrary.selection.value.active == null &&
             (!isCrossfadeEnabled && !isEqualizerEnabled && !isReplayGainEnabled &&
              !isBassBoostEnabled && !isVirtualizerEnabled && !isMonoAudioEnabled &&
              !isPlaybackRateModified && !isSkipSilenceEnabled)

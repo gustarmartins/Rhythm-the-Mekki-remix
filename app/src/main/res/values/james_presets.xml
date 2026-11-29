@@ -1,0 +1,19 @@
+<resources>
+    <string name="james_library">James Control presets</string>
+    <string name="james_choose_hint">Choose the shared JamesDSP/Presets folder to import a profile into Rhythm.</string>
+    <string name="james_browse">Browse preset library</string>
+    <string name="james_off">Off</string>
+    <string name="james_projection">Android Auto only</string>
+    <string name="james_all">All local player outputs</string>
+    <string name="james_waiting_projection">Waiting for Android Auto</string>
+    <string name="james_applied_scope">Enabled · waiting for PCM</string>
+    <string name="james_master_off">The saved master switch bypasses this preset.</string>
+    <string name="james_search">Filter this folder</string>
+    <string name="james_empty">No matching folders or preset XML files.</string>
+    <string name="james_back">Back</string>
+    <string name="james_change_folder">Choose folder</string>
+    <string name="james_use">Use in Rhythm</string>
+    <string name="james_curve_summary">Rhythm EQ: %1$d tone points, %2$d GraphicEQ points. Saved gain %3$s dB. Peak limiter %4$s dB, release %5$s ms.</string>
+    <string name="james_omitted">These enabled JamesDSP stages are omitted in Rhythm: %1$s.</string>
+    <string name="james_rendered">Processing %1$d Hz · %2$d ch · %3$d frames in the last sample</string>
+</resources>

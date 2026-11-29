@@ -31,6 +31,7 @@
                      tools:targetApi="s" />
 
     <queries>
+        <provider android:authorities="androidx.car.app.connection" />
         <intent>
             <action android:name="android.media.browse.MediaBrowserService" />
         </intent>

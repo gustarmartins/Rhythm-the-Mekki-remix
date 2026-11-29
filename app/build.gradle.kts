@@ -257,6 +257,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation("androidx.car.app:app:1.4.0")
     implementation(project(":sendspin"))
     implementation("io.ktor:ktor-client-okhttp:3.5.2")
     implementation("io.ktor:ktor-client-websockets:3.5.2")
