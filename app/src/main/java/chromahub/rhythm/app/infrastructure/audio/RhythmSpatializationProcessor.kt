@@ -83,6 +83,13 @@ class RhythmSpatializationProcessor : RhythmAudioProcessor() {
      */
     fun isAvailable(): Boolean = channelCount == 2
     
+    private fun widthForStrength(currentStrength: Short): Float = when {
+        currentStrength == 0.toShort() -> 1.0f
+        currentStrength <= 300 -> 1.0f + (currentStrength / 300.0f) * 0.5f  // 0-300 = 1.0-1.5x (subtle)
+        currentStrength <= 700 -> 1.5f + ((currentStrength - 300) / 400.0f) * 0.8f  // 300-700 = 1.5-2.3x (medium)
+        else -> 2.3f + ((currentStrength - 700) / 300.0f) * 0.7f  // 700-1000 = 2.3-3.0x (wide)
+    }
+
     override fun processSamples(samples: ShortArray, sampleCount: Int) {
         val currentEnabled = isEnabled()
         val currentStrength = getStrength()
@@ -90,14 +97,7 @@ class RhythmSpatializationProcessor : RhythmAudioProcessor() {
             return // Only works for stereo, pass through otherwise
         }
         
-        // Convert strength (0-1000) to width multiplier (1.0-3.0)
-        // Using a carefully tuned curve for natural and musical spatial imaging
-        val width = when {
-            currentStrength == 0.toShort() -> 1.0f
-            currentStrength <= 300 -> 1.0f + (currentStrength / 300.0f) * 0.5f  // 0-300 = 1.0-1.5x (subtle)
-            currentStrength <= 700 -> 1.5f + ((currentStrength - 300) / 400.0f) * 0.8f  // 300-700 = 1.5-2.3x (medium)
-            else -> 2.3f + ((currentStrength - 700) / 300.0f) * 0.7f  // 700-1000 = 2.3-3.0x (wide)
-        }
+        val width = widthForStrength(currentStrength)
         
         // Process stereo pairs (L, R, L, R, ...)
         for (i in 0 until sampleCount - 1 step 2) {
@@ -123,6 +123,26 @@ class RhythmSpatializationProcessor : RhythmAudioProcessor() {
             // Convert back to 16-bit PCM
             samples[i] = (clippedLeft * 32767.0f).toInt().toShort()
             samples[i + 1] = (clippedRight * 32767.0f).toInt().toShort()
+        }
+    }
+
+    override fun processFloatSamples(samples: FloatArray, sampleCount: Int) {
+        val currentEnabled = isEnabled()
+        val currentStrength = getStrength()
+        if (!currentEnabled || currentStrength == 0.toShort() || channelCount != 2) {
+            return
+        }
+
+        val width = widthForStrength(currentStrength)
+
+        for (i in 0 until sampleCount - 1 step 2) {
+            val left = samples[i]
+            val right = samples[i + 1]
+            val mid = (left + right) * 0.5f
+            val side = (left - right) * 0.5f
+            val wideSide = side * width
+            samples[i] = softClip(mid + wideSide)
+            samples[i + 1] = softClip(mid - wideSide)
         }
     }
     

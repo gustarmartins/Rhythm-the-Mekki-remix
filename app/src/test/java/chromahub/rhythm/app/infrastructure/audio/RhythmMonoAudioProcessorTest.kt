@@ -49,10 +49,21 @@ class RhythmMonoAudioProcessorTest {
     }
 
     @Test
-    fun configure_withNon16Bit_throwsUnhandledAudioFormatException() {
+    fun configure_withPcmFloat_succeedsAndSetsActive() {
         val processor = RhythmMonoAudioProcessor()
         val format = createFloatFormat()
-        
+
+        val outputFormat = processor.configure(format)
+
+        assertEquals(format, outputFormat)
+        assertTrue("Processor must support 32-bit float PCM natively", processor.isActive())
+    }
+
+    @Test
+    fun configure_withUnsupportedEncoding_throwsUnhandledAudioFormatException() {
+        val processor = RhythmMonoAudioProcessor()
+        val format = AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_8BIT)
+
         assertThrows(AudioProcessor.UnhandledAudioFormatException::class.java) {
             processor.configure(format)
         }

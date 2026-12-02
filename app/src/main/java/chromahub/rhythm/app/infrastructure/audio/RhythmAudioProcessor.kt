@@ -27,8 +27,9 @@ abstract class RhythmAudioProcessor : AudioProcessor {
     companion object {
         private const val TAG = "RhythmAudioProcessor"
         
-        // Simple buffer pool to reduce allocations
+        // Simple buffer pools to reduce allocations
         private val bufferPool = mutableListOf<ShortArray>()
+        private val floatBufferPool = mutableListOf<FloatArray>()
         private val byteBufferPool = mutableListOf<ByteBuffer>()
         private const val MAX_POOL_SIZE = 4
         
@@ -47,6 +48,25 @@ abstract class RhythmAudioProcessor : AudioProcessor {
             synchronized(bufferPool) {
                 if (bufferPool.size < MAX_POOL_SIZE) {
                     bufferPool.add(buffer)
+                }
+            }
+        }
+
+        fun acquireFloatArray(size: Int): FloatArray {
+            synchronized(floatBufferPool) {
+                val buffer = floatBufferPool.find { it.size >= size }
+                if (buffer != null) {
+                    floatBufferPool.remove(buffer)
+                    return buffer
+                }
+            }
+            return FloatArray(size)
+        }
+
+        fun releaseFloatArray(buffer: FloatArray) {
+            synchronized(floatBufferPool) {
+                if (floatBufferPool.size < MAX_POOL_SIZE) {
+                    floatBufferPool.add(buffer)
                 }
             }
         }
@@ -90,6 +110,25 @@ abstract class RhythmAudioProcessor : AudioProcessor {
      * @param sampleCount Number of valid samples in the array
      */
     abstract fun processSamples(samples: ShortArray, sampleCount: Int)
+
+    /**
+     * Process 32-bit float PCM samples in-place (nominal range -1.0f..1.0f).
+     * Subclasses override this to preserve full 32-bit float headroom without 16-bit quantization.
+     */
+    open fun processFloatSamples(samples: FloatArray, sampleCount: Int) {
+        val shorts = acquireShortArray(sampleCount)
+        try {
+            for (i in 0 until sampleCount) {
+                shorts[i] = (samples[i] * 32768.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+            processSamples(shorts, sampleCount)
+            for (i in 0 until sampleCount) {
+                samples[i] = shorts[i] / 32768.0f
+            }
+        } finally {
+            releaseShortArray(shorts)
+        }
+    }
     
     /**
      * Check if the processor is enabled
@@ -106,7 +145,9 @@ abstract class RhythmAudioProcessor : AudioProcessor {
     override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         Log.d(TAG, "configure() - sampleRate=${inputAudioFormat.sampleRate}, channels=${inputAudioFormat.channelCount}, encoding=${inputAudioFormat.encoding}")
         
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
             this.inputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
             this.outputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -123,7 +164,7 @@ abstract class RhythmAudioProcessor : AudioProcessor {
     
     override fun isActive(): Boolean {
         return inputAudioFormat != AudioProcessor.AudioFormat.NOT_SET &&
-            encoding == C.ENCODING_PCM_16BIT
+            (encoding == C.ENCODING_PCM_16BIT || encoding == C.ENCODING_PCM_FLOAT)
     }
     
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -137,6 +178,7 @@ abstract class RhythmAudioProcessor : AudioProcessor {
             buffer = acquireByteBuffer(size)
         }
         buffer.clear()
+        buffer.order(ByteOrder.nativeOrder())
         buffer.put(inputBuffer)
         buffer.flip()
         outputBuffer = buffer
@@ -145,18 +187,34 @@ abstract class RhythmAudioProcessor : AudioProcessor {
             return
         }
         
-        val sampleCount = size / 2
-        val samples = acquireShortArray(sampleCount)
-        try {
-            buffer.position(0)
-            buffer.asShortBuffer().get(samples, 0, sampleCount)
-            
-            processSamples(samples, sampleCount)
-            
-            buffer.position(0)
-            buffer.asShortBuffer().put(samples, 0, sampleCount)
-        } finally {
-            releaseShortArray(samples)
+        if (encoding == C.ENCODING_PCM_FLOAT) {
+            val sampleCount = size / 4
+            val samples = acquireFloatArray(sampleCount)
+            try {
+                buffer.position(0)
+                buffer.asFloatBuffer().get(samples, 0, sampleCount)
+                
+                processFloatSamples(samples, sampleCount)
+                
+                buffer.position(0)
+                buffer.asFloatBuffer().put(samples, 0, sampleCount)
+            } finally {
+                releaseFloatArray(samples)
+            }
+        } else {
+            val sampleCount = size / 2
+            val samples = acquireShortArray(sampleCount)
+            try {
+                buffer.position(0)
+                buffer.asShortBuffer().get(samples, 0, sampleCount)
+                
+                processSamples(samples, sampleCount)
+                
+                buffer.position(0)
+                buffer.asShortBuffer().put(samples, 0, sampleCount)
+            } finally {
+                releaseShortArray(samples)
+            }
         }
         
         buffer.position(0)

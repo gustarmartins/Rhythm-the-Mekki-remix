@@ -39,6 +39,7 @@ import android.net.Uri
 import chromahub.rhythm.app.features.streaming.di.StreamingMusicModule
 import kotlinx.coroutines.runBlocking
 import androidx.media3.datasource.cache.CacheDataSource
+import chromahub.rhythm.app.infrastructure.audio.RhythmAudioProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmBassBoostProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmSpatializationProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmMonoAudioProcessor
@@ -46,8 +47,6 @@ import chromahub.rhythm.app.shared.data.model.TransitionSettings
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainAudioProcessor
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainCache
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainUtil
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
@@ -391,22 +390,26 @@ class RhythmPlayerEngine(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        val appSettings = AppSettings.getInstance(context)
+
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): androidx.media3.exoplayer.audio.AudioSink? {
-                val processors = mutableListOf<androidx.media3.common.audio.AudioProcessor>()
+                val rhythmProcessors = mutableListOf<RhythmAudioProcessor>()
                 if (bassProcessor != null) {
-                    processors.add(bassProcessor)
+                    rhythmProcessors.add(bassProcessor)
                 }
                 if (spatialProcessor != null) {
-                    processors.add(spatialProcessor)
+                    rhythmProcessors.add(spatialProcessor)
                 }
                 if (monoProcessor != null) {
-                    processors.add(monoProcessor)
+                    rhythmProcessors.add(monoProcessor)
                 }
+                val processors = mutableListOf<androidx.media3.common.audio.AudioProcessor>()
+                processors.addAll(rhythmProcessors)
                 if (replayGainProcessor != null) {
                     processors.add(replayGainProcessor)
                 }
@@ -445,23 +448,20 @@ class RhythmPlayerEngine(
                 }
                 val baseSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+                    .setEnableAudioOutputPlaybackParameters(true)
                     .setAudioProcessorChain(processorChain)
                     .build()
 
-                return if (replayGainProcessor != null) {
-                    object : ForwardingAudioSink(baseSink) {
-                        override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-                            replayGainProcessor.setRootFormat(audioSinkConfig.format)
-                            super.configure(audioSinkConfig)
-                        }
-                    }
-                } else {
-                    baseSink
-                }
+                return FloatPcmAudioSink(
+                    delegate = baseSink,
+                    rhythmProcessors = rhythmProcessors,
+                    replayGainProcessor = replayGainProcessor,
+                    initialSkipSilenceEnabled = appSettings.skipSilenceEnabled.value
+                )
             }
         }.apply {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            setEnableAudioFloatOutput(true)
         }
 
         val okHttpClient = UserTrustManager.buildUserTrustingHttpClientBuilder()
@@ -503,7 +503,6 @@ class RhythmPlayerEngine(
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(resolvingDataSourceFactory)
 
-        val appSettings = AppSettings.getInstance(context)
         val defaultParams = TrackSelectionParameters.DEFAULT
         val trackSelectionParameters = buildTrackSelectionParameters(defaultParams, appSettings)
 

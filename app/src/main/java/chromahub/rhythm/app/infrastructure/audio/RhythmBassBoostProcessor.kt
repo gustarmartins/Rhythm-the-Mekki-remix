@@ -151,6 +151,13 @@ class RhythmBassBoostProcessor : RhythmAudioProcessor() {
         return kotlin.math.sign(sample) * limited
     }
     
+    private fun bassGainForStrength(currentStrength: Short): Float = when {
+        currentStrength == 0.toShort() -> 1.0f
+        currentStrength <= 100 -> 1.0f + (currentStrength / 100.0f) * 0.3f  // 0-100 = 1.0-1.3x (subtle)
+        currentStrength <= 500 -> 1.3f + ((currentStrength - 100) / 400.0f) * 0.9f  // 100-500 = 1.3-2.2x (medium)
+        else -> 2.2f + ((currentStrength - 500) / 500.0f) * 1.8f  // 500-1000 = 2.2-4.0x (strong)
+    }
+
     override fun processSamples(samples: ShortArray, sampleCount: Int) {
         val currentEnabled = isEnabled()
         val currentStrength = getStrength()
@@ -163,15 +170,7 @@ class RhythmBassBoostProcessor : RhythmAudioProcessor() {
             updateFilterCoeff()
         }
         
-        // Convert strength (0-1000) to linear gain (1.0-4.0)
-        // Using a logarithmic curve for more natural and musical response
-        val gain = when {
-            currentStrength == 0.toShort() -> 1.0f
-            currentStrength <= 100 -> 1.0f + (currentStrength / 100.0f) * 0.3f  // 0-100 = 1.0-1.3x (subtle)
-            currentStrength <= 500 -> 1.3f + ((currentStrength - 100) / 400.0f) * 0.9f  // 100-500 = 1.3-2.2x (medium)
-            else -> 2.2f + ((currentStrength - 500) / 500.0f) * 1.8f  // 500-1000 = 2.2-4.0x (strong)
-        }
-        
+        val gain = bassGainForStrength(currentStrength)
         val activeChannels = if (channelCount > 0) channelCount else 1
         
         // Process each sample with the IIR filter
@@ -194,6 +193,32 @@ class RhythmBassBoostProcessor : RhythmAudioProcessor() {
             // Apply soft-knee limiting to prevent hard clipping distortion
             val limited = softLimitSample(output)
             samples[i] = (limited * 32767.0f).toInt().toShort()
+        }
+    }
+
+    override fun processFloatSamples(samples: FloatArray, sampleCount: Int) {
+        val currentEnabled = isEnabled()
+        val currentStrength = getStrength()
+        if (!currentEnabled || currentStrength == 0.toShort()) {
+            return
+        }
+
+        if (filterCoeff == 0f || !filterCoeffValid) {
+            updateFilterCoeff()
+        }
+
+        val gain = bassGainForStrength(currentStrength)
+        val activeChannels = if (channelCount > 0) channelCount else 1
+
+        for (i in 0 until sampleCount) {
+            val channelIdx = i % activeChannels
+            val input = samples[i]
+            val lowPass = prevSample.getOrElse(channelIdx) { 0f } + filterCoeff * (input - prevSample.getOrElse(channelIdx) { 0f })
+            if (channelIdx < prevSample.size) {
+                prevSample[channelIdx] = lowPass
+            }
+            val output = input + lowPass * (gain - 1.0f)
+            samples[i] = softLimitSample(output)
         }
     }
 }

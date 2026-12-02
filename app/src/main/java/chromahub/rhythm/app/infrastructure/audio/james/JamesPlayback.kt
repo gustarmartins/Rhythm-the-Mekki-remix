@@ -34,7 +34,7 @@ internal class JamesPlayback(private val library: JamesPlaybackSource) {
         fade = 0
         rate = 0
     }
-    fun process(samples: ShortArray, count: Int, sampleRate: Int, channels: Int) {
+    private fun prepareRenderer(sampleRate: Int, channels: Int): JamesProfile? {
         val profile = library.activeProfile
         if (rate != sampleRate || frame.size != channels) {
             reset()
@@ -56,6 +56,11 @@ internal class JamesPlayback(private val library: JamesPlaybackSource) {
             renderer = design?.let { JamesPcm(it, channels) }
             fade = fadeLength
         }
+        return ready
+    }
+
+    fun process(samples: ShortArray, count: Int, sampleRate: Int, channels: Int) {
+        val ready = prepareRenderer(sampleRate, channels)
         if (renderer == null && fade == 0) return
         var i = 0
         while (i + channels <= count) {
@@ -69,6 +74,34 @@ internal class JamesPlayback(private val library: JamesPlaybackSource) {
             for (ch in frame.indices) {
                 val x = if (fade == 0) frame[ch] else oldFrame[ch]*oldWeight + frame[ch]*(1-oldWeight)
                 samples[i+ch] = (x*32768).roundToInt().coerceIn(-32768,32767).toShort()
+            }
+            if (fade > 0 && --fade == 0) previous = null
+            i += channels
+        }
+        if (ready != null) {
+            countedFrames += count / channels
+            if (countedFrames >= rate) {
+                library.rendered(ready, rate, channels, countedFrames)
+                countedFrames = 0
+            }
+        }
+    }
+
+    fun processFloat(samples: FloatArray, count: Int, sampleRate: Int, channels: Int) {
+        val ready = prepareRenderer(sampleRate, channels)
+        if (renderer == null && fade == 0) return
+        var i = 0
+        while (i + channels <= count) {
+            for (ch in frame.indices) frame[ch] = samples[i + ch].toDouble()
+            if (fade > 0) {
+                frame.copyInto(oldFrame)
+                previous?.processFrame(oldFrame)
+            }
+            renderer?.processFrame(frame)
+            val oldWeight = fade.toDouble() / fadeLength
+            for (ch in frame.indices) {
+                val x = if (fade == 0) frame[ch] else oldFrame[ch] * oldWeight + frame[ch] * (1 - oldWeight)
+                samples[i + ch] = x.toFloat()
             }
             if (fade > 0 && --fade == 0) previous = null
             i += channels

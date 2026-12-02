@@ -61,6 +61,11 @@ class RhythmMonoAudioProcessor : RhythmAudioProcessor() {
         jamesPlayback?.process(samples, sampleCount, sampleRate, channelCount)
     }
 
+    override fun processFloatSamples(samples: FloatArray, sampleCount: Int) {
+        if (isEnabled() && channelCount == 2) downmixFloat(samples, sampleCount)
+        jamesPlayback?.processFloat(samples, sampleCount, sampleRate, channelCount)
+    }
+
     private fun downmix(samples: ShortArray, sampleCount: Int) {
 
         // Process stereo pairs (L, R, L, R, ...)
@@ -69,6 +74,14 @@ class RhythmMonoAudioProcessor : RhythmAudioProcessor() {
             val right = samples[i + 1].toInt()
             // Downmix to mono: average of left and right channels
             val mono = ((left + right) / 2).toShort()
+            samples[i] = mono
+            samples[i + 1] = mono
+        }
+    }
+
+    private fun downmixFloat(samples: FloatArray, sampleCount: Int) {
+        for (i in 0 until sampleCount - 1 step 2) {
+            val mono = (samples[i] + samples[i + 1]) * 0.5f
             samples[i] = mono
             samples[i + 1] = mono
         }
