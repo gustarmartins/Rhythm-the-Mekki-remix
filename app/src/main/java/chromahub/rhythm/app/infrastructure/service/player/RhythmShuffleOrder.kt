@@ -35,7 +35,7 @@ class RhythmShuffleOrder : ShuffleOrder {
 
     constructor(shuffled: IntArray, random: Random = Random()) : this(
         shuffled = shuffled.clone(),
-        indexInShuffled = IntArray(shuffled.size).apply {
+        indexInShuffled = IntArray(shuffled.size) { C.INDEX_UNSET }.apply {
             for (i in shuffled.indices) {
                 val element = shuffled[i]
                 if (element in indices) {
@@ -130,7 +130,7 @@ class RhythmShuffleOrder : ShuffleOrder {
             }
         }
 
-        val newIndexInShuffled = IntArray(newLength)
+        val newIndexInShuffled = IntArray(newLength) { C.INDEX_UNSET }
         for (i in newShuffled.indices) {
             val element = newShuffled[i]
             if (element in newIndexInShuffled.indices) {
@@ -173,7 +173,7 @@ class RhythmShuffleOrder : ShuffleOrder {
             }
         }
 
-        val newIndexInShuffled = IntArray(newLength)
+        val newIndexInShuffled = IntArray(newLength) { C.INDEX_UNSET }
         for (i in newShuffled.indices) {
             val element = newShuffled[i]
             if (element in newIndexInShuffled.indices) {

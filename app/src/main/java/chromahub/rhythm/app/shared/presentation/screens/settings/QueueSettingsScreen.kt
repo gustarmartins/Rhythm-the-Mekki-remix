@@ -86,7 +86,7 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
         it in setOf("ARTIST_FIRST", "GENRE_FIRST")
     } ?: "RANDOM"
     val showQueueDialog by appSettings.showQueueDialog.collectAsState()
-    val listQueueActionBehavior by appSettings.listQueueActionBehavior.collectAsState(initial = "replace")
+    val listQueueActionBehavior by appSettings.listQueueActionBehavior.collectAsState()
     val queuePersistenceEnabled by appSettings.queuePersistenceEnabled.collectAsState()
     val resumeOnSelection by appSettings.resumeOnSongSelection.collectAsState()
     val pauseSeconds by appSettings.selectionPauseSeconds.collectAsState()

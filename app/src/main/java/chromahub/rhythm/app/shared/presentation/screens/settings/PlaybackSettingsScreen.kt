@@ -193,13 +193,16 @@ fun PlaybackSettingsScreen(
                             isAudioOffloadActive && !skipSilenceEnabled -> "${context.getString(R.string.settings_skip_silence_desc)}\n(Enabling will disable hardware Audio Offload)"
                             else -> context.getString(R.string.settings_skip_silence_desc)
                         },
-                        toggleState = if (isOffloadEnforced || isAudioOffloadActive || isBitPerfect) false else skipSilenceEnabled,
+                        toggleState = if (isOffloadEnforced || isBitPerfect) false else skipSilenceEnabled,
                         onToggleChange = {
-                            if (!isOffloadEnforced && !isAudioOffloadActive && !isBitPerfect) {
+                            if (!isOffloadEnforced && !isBitPerfect) {
+                                if (it && isAudioOffloadActive) {
+                                    appSettings.setAudioOffloadEnabled(false)
+                                }
                                 appSettings.setSkipSilenceEnabled(it)
                             }
                         },
-                        enabled = !isOffloadEnforced && !isAudioOffloadActive && !isBitPerfect
+                        enabled = !isOffloadEnforced && !isBitPerfect
                     ),
                     SettingItem(
                         icon = MaterialSymbolIcon("compare_arrows", filled = true),

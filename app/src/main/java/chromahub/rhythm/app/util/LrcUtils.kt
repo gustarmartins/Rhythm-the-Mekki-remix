@@ -185,14 +185,34 @@ object LrcUtils {
 
     fun convertSemanticLyricsToWordByWord(syncedLyrics: SyncedLyrics): String? {
         val hasRealWordTiming = syncedLyrics.text.any { line ->
+            if (line.isTranslated) return@any false
             val words = line.words
             words != null && words.isNotEmpty() && (words.size > 1 || words.any { it.begin != line.start || (it.endInclusive != null && it.endInclusive != line.end) })
         }
         if (!hasRealWordTiming) return null
 
-        val rhythmWordLines = syncedLyrics.text.mapNotNull { line ->
+        val rhythmWordLines = mutableListOf<MutableMap<String, Any?>>()
+        for (line in syncedLyrics.text) {
             // Skip instrumental / gap lines — leave them as timing gaps
-            if (isInstrumentalLine(line.text)) return@mapNotNull null
+            if (isInstrumentalLine(line.text)) continue
+
+            // Same-timestamp supplemental lines (translations/romanizations) belong attached
+            // to the preceding main line rather than emitted as duplicate karaoke lines.
+            if (line.isTranslated) {
+                val supplemental = line.text.trim()
+                val previousMain = rhythmWordLines.lastOrNull()
+                if (supplemental.isNotEmpty() && previousMain != null &&
+                    (previousMain["timestamp"] as? Long) == line.start.toLong()
+                ) {
+                    @Suppress("UNCHECKED_CAST")
+                    val existingBg = (previousMain["backgroundText"] as? MutableList<String>)
+                        ?: mutableListOf<String>().also { previousMain["backgroundText"] = it }
+                    if (existingBg.none { it.equals(supplemental, ignoreCase = true) }) {
+                        existingBg.add(supplemental)
+                    }
+                    continue
+                }
+            }
 
             val words = line.words
             val wordMaps: List<Map<String, Any>> = if (words != null) {
@@ -211,7 +231,7 @@ object LrcUtils {
                 }
             } else {
                 val trimmed = line.text.trim()
-                if (trimmed.isBlank()) return@mapNotNull null
+                if (trimmed.isBlank()) continue
                 listOf(
                     mapOf(
                         "text" to trimmed,
@@ -223,21 +243,21 @@ object LrcUtils {
                 )
             }
 
-            if (wordMaps.isEmpty()) return@mapNotNull null
+            if (wordMaps.isEmpty()) continue
 
             val lineEndtime = wordMaps.maxOfOrNull {
                 (it["endtime"] as? Long) ?: 0L
             } ?: line.end.toLong()
 
-            val bgList = if (line.isTranslated) listOf("(${line.text.trim()})") else null
-
-            mutableMapOf<String, Any?>(
-                "text" to wordMaps,
-                "background" to false,
-                "backgroundText" to bgList,
-                "timestamp" to line.start.toLong(),
-                "endtime" to lineEndtime,
-                "endIsImplicit" to line.endIsImplicit
+            rhythmWordLines.add(
+                mutableMapOf<String, Any?>(
+                    "text" to wordMaps,
+                    "background" to false,
+                    "backgroundText" to null,
+                    "timestamp" to line.start.toLong(),
+                    "endtime" to lineEndtime,
+                    "endIsImplicit" to line.endIsImplicit
+                )
             )
         }
         return if (rhythmWordLines.isNotEmpty()) Gson().toJson(rhythmWordLines) else null

@@ -2590,10 +2590,11 @@ private fun RhythmPlayerLyricsPanel(
             else -> {
                 val localAppSettings = remember { chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(context) }
                 val translationAutoWord by localAppSettings.translationAutoWord.collectAsState()
-                val wordByWordLyrics = remember(lyrics, translationAutoWord) {
+                val trimLyrics by localAppSettings.trimLyrics.collectAsState()
+                val wordByWordLyrics = remember(lyrics, translationAutoWord, trimLyrics) {
                     lyrics.getWordByWordLyricsOrNull() ?: run {
                         if (translationAutoWord && lyrics.syncedLyrics != null) try {
-                            val o = LrcUtils.LrcParserOptions(true, true, null, true)
+                            val o = LrcUtils.LrcParserOptions(trimLyrics, true, null, true)
                             val p = LrcUtils.parseLyrics(lyrics.syncedLyrics, null, o, LrcUtils.LyricFormat.LRC)
                             if (p is SemanticLyrics.SyncedLyrics) LrcUtils.convertSemanticLyricsToWordByWord(p) else null
                         } catch (e: Exception) { null } else null
@@ -2609,7 +2610,7 @@ private fun RhythmPlayerLyricsPanel(
                     val lyricsText = remember(lyrics) { lyrics.getBestLyrics() ?: "" }
                     val filteredText = remember(lyricsText, showTranslation, showRomanization) { filterPlainLyricsByPreference(lyricsText, showTranslation, showRomanization) }
                     val likelySynced = remember(lyricsText) { Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{0,3})?]").containsMatchIn(lyricsText) }
-                    val parsedLyrics by produceState<List<chromahub.rhythm.app.util.LyricLine>?>(if (likelySynced) null else emptyList(), lyricsText, likelySynced) {
+                    val parsedLyrics by produceState<List<chromahub.rhythm.app.util.LyricLine>?>(if (likelySynced) null else emptyList(), lyricsText, likelySynced, trimLyrics) {
                         value = if (likelySynced) null else emptyList()
                         value = if (!likelySynced) emptyList() else withContext(Dispatchers.Default) { chromahub.rhythm.app.util.LyricsParser.parseLyrics(lyricsText) }
                     }

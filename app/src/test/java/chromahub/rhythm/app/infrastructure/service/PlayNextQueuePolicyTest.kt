@@ -118,6 +118,14 @@ class PlayNextQueuePolicyTest {
         assertEquals(listOf(1, 2, 3, 4, 0), plan.playbackOrder)
     }
 
+    @Test fun duplicatePendingTokensAreDeduplicatedWithoutShiftingOrder() {
+        val tokens = listOf("current", "Jump", "tail")
+        val plan = planPlayNextInsertion(tokens, 0, listOf(0, 1, 2), listOf("Jump", "Jump"), 1)
+        assertEquals(listOf("Jump"), plan.remainingPending)
+        assertEquals(2, plan.insertionIndex)
+        assertEquals(listOf(0, 1, 2, 3), plan.playbackOrder)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun invalidTimelinePermutationIsRejected() {
         planPlayNextInsertion(listOf(null, "tail"), 0, listOf(0, 0), emptyList(), 1)

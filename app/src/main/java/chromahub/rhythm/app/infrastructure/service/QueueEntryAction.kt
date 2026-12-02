@@ -62,9 +62,16 @@ internal fun planQueueEntryEdit(
         QueueEntryCommand.MOVE -> {
             val to = tokens.indexOf(target)
             require(from > currentIndex && to > currentIndex) { "Only upcoming occurrences can be reordered" }
+            val lastPendingIndex = remaining.maxOfOrNull { tokens.indexOf(it) } ?: -1
             edited.add(to, edited.removeAt(from))
-            // Explicit dragging overrides FIFO order; only its contiguous manual prefix remains reserved.
-            nextPending = edited.drop(edited.indexOf(current) + 1).takeWhile { it in remaining }
+            // Explicit dragging overrides FIFO order; dragging a context song into or before
+            // the manual segment promotes it rather than discarding existing manual requests.
+            val reserved = if (selected !in remaining && lastPendingIndex > currentIndex && to <= lastPendingIndex) {
+                (remaining + selected).toSet()
+            } else {
+                remaining.toSet()
+            }
+            nextPending = edited.drop(edited.indexOf(current) + 1).takeWhile { it in reserved }
         }
         else -> error("Unknown queue operation")
     }

@@ -678,12 +678,13 @@ fun FullScreenLyricsView(
                         else -> {
                             val appSettings = remember { AppSettings.getInstance(context) }
                             val translationAutoWord by appSettings.translationAutoWord.collectAsState()
-                            val wordByWordLyrics = remember(lyrics, translationAutoWord) {
+                            val trimLyrics by appSettings.trimLyrics.collectAsState()
+                            val wordByWordLyrics = remember(lyrics, translationAutoWord, trimLyrics) {
                                 lyrics.getWordByWordLyricsOrNull() ?: run {
                                     if (translationAutoWord && lyrics.syncedLyrics != null) {
                                         try {
                                             val options = LrcUtils.LrcParserOptions(
-                                                trim = true, multiLine = true, errorText = null, autoWordSync = true
+                                                trim = trimLyrics, multiLine = true, errorText = null, autoWordSync = true
                                             )
                                             val parsed = LrcUtils.parseLyrics(
                                                 lyrics.syncedLyrics, audioMimeType = null,
@@ -1006,12 +1007,13 @@ fun FullScreenLyricsView(
                         else -> {
                             val appSettingsInst = remember { AppSettings.getInstance(context) }
                             val translationAutoWord2 by appSettingsInst.translationAutoWord.collectAsState()
-                            val wordByWordLyrics = remember(lyrics, translationAutoWord2) {
+                            val trimLyrics2 by appSettingsInst.trimLyrics.collectAsState()
+                            val wordByWordLyrics = remember(lyrics, translationAutoWord2, trimLyrics2) {
                                 lyrics.getWordByWordLyricsOrNull() ?: run {
                                     if (translationAutoWord2 && lyrics.syncedLyrics != null) {
                                         try {
                                             val options = LrcUtils.LrcParserOptions(
-                                                trim = true, multiLine = true, errorText = null, autoWordSync = true
+                                                trim = trimLyrics2, multiLine = true, errorText = null, autoWordSync = true
                                             )
                                             val parsed = LrcUtils.parseLyrics(
                                                 lyrics.syncedLyrics, audioMimeType = null,

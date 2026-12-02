@@ -196,7 +196,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     var currentLyricTimestamps: LongArray = longArrayOf()
     var currentPlainLyricsLines: List<String> = emptyList()
     var currentLyricIndex: Int = -1
+    @Volatile private var currentLyricsSongId: String? = null
     private var currentLyricsSource: String? = null
+    @Volatile private var isApplyingOwnedMetadataReplacement = false
 
     private fun getProcessedLyricTexts(): List<String> {
         val showTranslation = appSettings.showLyricsTranslation.value
@@ -230,6 +232,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         currentLyricTimestamps = longArrayOf()
         currentPlainLyricsLines = emptyList()
         currentLyricIndex = -1
+        currentLyricsSongId = null
         currentLyricsSource = null
         serviceBtCanonicalSong = null
         serviceLyricsLoadedSongId = null
@@ -241,6 +244,51 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         serviceTranslationNextRetryAtMs = 0L
         serviceLyricsLoadJob?.cancel()
         chromahub.rhythm.app.infrastructure.widget.glance.GlanceWidgetUpdater.updateLyrics(this, emptyList(), -1)
+    }
+
+    private fun resetLyricsForTrackTransition() {
+        clearLyricsState()
+        if (::player.isInitialized) {
+            (player as? RhythmForwardingPlayer)?.clearLyricMetadata()
+        }
+        lastServiceBtLyricLine = null
+        lastServiceBtLyricSongId = null
+        lastServiceBtAppliedSongId = null
+        bluetoothMetadataRateLimiter.reset()
+    }
+
+    private fun snapAndCancelCrossfade() {
+        if (::rhythmPlayerEngine.isInitialized && rhythmPlayerEngine.isTransitionRunning()) {
+            rhythmPlayerEngine.snapCompleteTransition()
+        }
+        if (::transitionController.isInitialized) {
+            transitionController.cancelPendingTransition()
+        }
+    }
+
+    /** Restores canonical title/artist/album so BT lyric text never leaks into archived or preloaded queue items. */
+    private fun canonicalizeMediaItem(item: MediaItem): MediaItem {
+        val extras = item.mediaMetadata.extras
+        val canonicalSong = serviceBtCanonicalSong?.takeIf { it.id == item.mediaId }
+        val canonicalTitle = extras?.getString(METADATA_EXTRA_ORIGINAL_TITLE)?.takeIf { it.isNotBlank() }
+            ?: canonicalSong?.title?.takeIf { it.isNotBlank() }
+        val canonicalArtist = extras?.getString(METADATA_EXTRA_ORIGINAL_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: canonicalSong?.artist?.takeIf { it.isNotBlank() }
+        val canonicalAlbum = extras?.getString(METADATA_EXTRA_ORIGINAL_ALBUM)?.takeIf { it.isNotBlank() }
+            ?: canonicalSong?.album?.takeIf { it.isNotBlank() }
+        if (canonicalTitle == null && canonicalArtist == null && canonicalAlbum == null) return item
+        val currentMd = item.mediaMetadata
+        if ((canonicalTitle == null || currentMd.title?.toString() == canonicalTitle) &&
+            (canonicalArtist == null || currentMd.artist?.toString() == canonicalArtist) &&
+            (canonicalAlbum == null || currentMd.albumTitle?.toString() == canonicalAlbum)
+        ) {
+            return item
+        }
+        val builder = currentMd.buildUpon()
+        if (canonicalTitle != null) builder.setTitle(canonicalTitle)
+        if (canonicalArtist != null) builder.setArtist(canonicalArtist)
+        if (canonicalAlbum != null) builder.setAlbumTitle(canonicalAlbum)
+        return item.buildUpon().setMediaMetadata(builder.build()).build()
     }
 
     private val btReceiver = object : BroadcastReceiver() {
@@ -989,9 +1037,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val oldPlayer = player
             val wrappedNewPlayer = wrapPlayer(newPlayer)
             player = wrappedNewPlayer
+            val incomingItem = newPlayer.currentMediaItem
+            val incomingMediaId = incomingItem?.mediaId
+            val incomingToken = incomingItem?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
+            if (incomingMediaId != lastHandledPlayerTransitionMediaId) {
+                resetLyricsForTrackTransition()
+            } else {
+                bluetoothMetadataRateLimiter.reset()
+            }
+            lastHandledPlayerTransitionMediaId = incomingMediaId
+            lastHandledPlayerEntryToken = incomingToken
             // The incoming player selected its occurrence before this listener was
             // attached. Consume that request here; Previous must not reserve it again.
-            consumePlayNextThrough(newPlayer.currentMediaItem)
+            consumePlayNextThrough(incomingItem)
             if (appSettings.useDefaultPlaybackSpeed.value) {
                 appSettings.setPlaybackSpeed(appSettings.defaultPlaybackSpeed.value)
                 rhythmPlayerEngine.applyPlaybackRate(appSettings.playbackRate.value)
@@ -1005,13 +1063,37 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             
             // Update the MediaSession to use the new player
             mediaSession?.player = wrappedNewPlayer
+            if (appSettings.queuePersistenceEnabled.value &&
+                wrappedNewPlayer.currentMediaItemIndex != androidx.media3.common.C.INDEX_UNSET
+            ) {
+                persistServiceQueue()
+                appSettings.setSavedPlaybackPosition(0L)
+            }
+            publishCanonicalSessionIdentity(incomingItem?.let(::convertMediaItemToSong))
+            if (appSettings.broadcastStatusEnabled.value && incomingItem != null) {
+                try {
+                    convertMediaItemToSong(incomingItem)?.let { song ->
+                        statusBroadcaster.broadcastNowPlaying(
+                            song,
+                            wrappedNewPlayer.isPlaying,
+                            wrappedNewPlayer.currentPosition,
+                            wrappedNewPlayer.mediaItemCount,
+                            wrappedNewPlayer.currentMediaItemIndex,
+                            bluetoothLyricsMode = appSettings.bluetoothLyricsEnabled.value
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error broadcasting status after crossfade swap", e)
+                }
+            }
             reconcileMediaDisplayLyricsLoop()
+            maybeContinueWithDeviceLibrary()
             
             // Force custom layout update for the new player
             scheduleCustomLayoutUpdate(50)
             
             // Update widget with current song info
-            updateWidgetFromMediaItem(newPlayer.currentMediaItem)
+            updateWidgetFromMediaItem(incomingItem)
             
             // Reinitialize audio effects with new session ID if session changed
             val newSessionId = (newPlayer as? ExoPlayer)?.audioSessionId ?: 0
@@ -1064,22 +1146,24 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         delay(100)
                         Log.d(TAG, "Re-applying Rhythm processor settings for cold boot fix")
                         
-                        if (appSettings.bassBoostEnabled.value && rhythmBassBoostProcessor != null) {
-                            rhythmBassBoostProcessor?.setEnabled(true)
-                            rhythmBassBoostProcessor?.setStrength(appSettings.bassBoostStrength.value.toShort())
-                            Log.d(TAG, "Cold boot: Re-applied bass boost - enabled=true, strength=${appSettings.bassBoostStrength.value}")
-                        }
-                        
-                        if (appSettings.virtualizerEnabled.value && rhythmSpatializationProcessor != null) {
-                            rhythmSpatializationProcessor?.setEnabled(true)
-                            rhythmSpatializationProcessor?.setStrength(appSettings.virtualizerStrength.value.toShort())
-                            Log.d(TAG, "Cold boot: Re-applied spatial audio - enabled=true, strength=${appSettings.virtualizerStrength.value}")
-                        }
+                        if (!isEffectBypassActive()) {
+                            if (appSettings.bassBoostEnabled.value && rhythmBassBoostProcessor != null) {
+                                rhythmBassBoostProcessor?.setEnabled(true)
+                                rhythmBassBoostProcessor?.setStrength(appSettings.bassBoostStrength.value.toShort())
+                                Log.d(TAG, "Cold boot: Re-applied bass boost - enabled=true, strength=${appSettings.bassBoostStrength.value}")
+                            }
+                            
+                            if (appSettings.virtualizerEnabled.value && rhythmSpatializationProcessor != null) {
+                                rhythmSpatializationProcessor?.setEnabled(true)
+                                rhythmSpatializationProcessor?.setStrength(appSettings.virtualizerStrength.value.toShort())
+                                Log.d(TAG, "Cold boot: Re-applied spatial audio - enabled=true, strength=${appSettings.virtualizerStrength.value}")
+                            }
 
                             if (appSettings.monoAudioEnabled.value && rhythmMonoAudioProcessor != null) {
                                 rhythmMonoAudioProcessor?.setEnabled(true)
                                 Log.d(TAG, "Cold boot: Re-applied mono audio - enabled=true")
                             }
+                        }
                     }
                     
                         // Verify equalizer state was preserved after reinitialization
@@ -1116,9 +1200,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
-                if (!btVirtualQueueActive() || isMutatingBtVirtualQueue) return
-                // The virtual queue owns repeat state while the legacy player has one item.
-                btVirtualOriginalRepeatMode = repeatMode
+                if (isMutatingBtVirtualQueue) return
+                if (btVirtualQueueActive()) {
+                    // The virtual queue owns repeat state while the legacy player has one item.
+                    btVirtualOriginalRepeatMode = repeatMode
+                }
+                if (!restoringSavedQueue && appSettings.repeatModePersistence.value) {
+                    appSettings.setSavedRepeatMode(repeatMode)
+                }
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -1151,6 +1240,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
             }
             
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    bluetoothMetadataRateLimiter.reset()
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val transitionMediaId = mediaItem?.mediaId
                 if (isBluetoothMetadataTransition(
@@ -1162,6 +1261,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 ) {
                     Log.d(TAG, "Ignoring metadata-only player transition for mediaId=$transitionMediaId")
                     return
+                }
+
+                // Clear stale lyrics synchronously on the player thread before the BT lyrics
+                // loop or playback start can tick with the previous song's lyric arrays.
+                if (transitionMediaId != lastHandledPlayerTransitionMediaId ||
+                    (currentLyricsSongId != null && currentLyricsSongId != transitionMediaId)
+                ) {
+                    resetLyricsForTrackTransition()
+                } else {
+                    bluetoothMetadataRateLimiter.reset()
                 }
 
                 if (player.isPlaying) recordLibraryCyclePlayback()
@@ -1253,7 +1362,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         reconcileMediaDisplayLyricsLoop()
         
         // Initialize transition controller for crossfade scheduling
-        transitionController = TransitionController(rhythmPlayerEngine, appSettings, this)
+        transitionController = TransitionController(
+            engine = rhythmPlayerEngine,
+            appSettings = appSettings,
+            context = this,
+            isMetadataOnlyUpdate = { isApplyingOwnedMetadataReplacement },
+            isCrossfadeBlocked = { isUsbDspBypassActive() },
+            canonicalizeItem = ::canonicalizeMediaItem
+        )
         transitionController.initialize()
         
         // Apply current settings
@@ -1262,11 +1378,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         // Try to initialize audio effects (might fail if session ID not ready)
         initializeAudioEffects()
         serviceScope.launch {
-            kotlinx.coroutines.flow.combine(appSettings.audioRoutingMode, appSettings.connectedUsbAudioOutput) { routingMode, _ -> routingMode }.collect { routingMode ->
+            kotlinx.coroutines.flow.combine(
+                appSettings.audioRoutingMode,
+                appSettings.connectedUsbAudioOutput,
+                appSettings.batterySaverActive,
+                appSettings.batterySaverEnableOffload
+            ) { routingMode, _, _, _ -> routingMode }.collect { _ ->
                 applyUsbExclusiveRoutingPreference()
-                if (isUsbDspBypassActive()) {
-                    Log.i(TAG, "Bit-Perfect audio routing activated: disabling audio DSP effects")
-                    withEqualizerSafe("bit-perfect flat EQ", Unit) { eq ->
+                if (isEffectBypassActive()) {
+                    Log.i(TAG, "Effect bypass active (usbBitPerfect=${isUsbDspBypassActive()}, liteOffload=${isLiteModeOffloadEnforced()}): disabling audio DSP effects")
+                    withEqualizerSafe("effect bypass flat EQ", Unit) { eq ->
                         val numberOfBands = eq.numberOfBands.toInt()
                         for (i in 0 until numberOfBands) {
                             eq.setBandLevel(i.toShort(), 0)
@@ -1302,7 +1423,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             ) { enabled, _, _, _, _ ->
                 enabled
             }.collect { enabled ->
-                if (!isUsbDspBypassActive()) {
+                if (!isEffectBypassActive()) {
                     rhythmPlayerEngine.applyReplayGainSettings(enabled)
                 }
             }
@@ -1310,9 +1431,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         serviceScope.launch {
             appSettings.skipSilenceEnabled.collect { enabled ->
-                val isBitPerfect = isUsbDspBypassActive()
+                val bypassed = isEffectBypassActive()
                 if (::rhythmPlayerEngine.isInitialized) {
-                    rhythmPlayerEngine.setSkipSilenceEnabled(if (isBitPerfect) false else enabled)
+                    rhythmPlayerEngine.setSkipSilenceEnabled(if (bypassed) false else enabled)
                 }
             }
         }
@@ -1350,10 +1471,24 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         serviceScope.launch {
-            var previous = appSettings.lyricsFolderAccessRevision.value
-            appSettings.lyricsFolderAccessRevision.collect { revision ->
-                if (revision == previous) return@collect
-                previous = revision
+            var previous = listOf(
+                appSettings.lyricsFolderAccessRevision.value,
+                appSettings.lyricsSourcePreference.value,
+                appSettings.lyricsApiPriority.value,
+                appSettings.lyricsApiFallbackRetry.value,
+                appSettings.lyricsTranslationLanguage.value
+            )
+            kotlinx.coroutines.flow.combine(
+                appSettings.lyricsFolderAccessRevision,
+                appSettings.lyricsSourcePreference,
+                appSettings.lyricsApiPriority,
+                appSettings.lyricsApiFallbackRetry,
+                appSettings.lyricsTranslationLanguage
+            ) { folderRev, sourcePref, apiPriority, fallbackRetry, translationLang ->
+                listOf(folderRev, sourcePref, apiPriority, fallbackRetry, translationLang)
+            }.collect { current ->
+                if (current == previous) return@collect
+                previous = current
                 val currentId = player.currentMediaItem?.mediaId
                 val song = serviceBtCanonicalSong?.takeIf { it.id == currentId }
                     ?: player.currentMediaItem?.let(::convertMediaItemToSong)
@@ -1376,12 +1511,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 lastServiceBtLyricLine = null
                 bluetoothMetadataRateLimiter.reset()
 
+                val currentSongId = player.currentMediaItem?.mediaId
                 val needsRomanization =
                     mode == BluetoothLyricsTextMode.ROMANIZATION &&
-                        !currentLyricsHaveUsableRomanization()
+                        !currentLyricsHaveUsableRomanization(currentSongId)
                 val needsTranslation =
                     mode == BluetoothLyricsTextMode.TRANSLATION &&
-                        !currentLyricsHaveUsableTranslation()
+                        !currentLyricsHaveUsableTranslation(currentSongId)
                 if (needsRomanization || needsTranslation) {
                     serviceLyricsLoadJob?.cancel()
                     serviceLyricsLoadJob = null
@@ -1941,6 +2077,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun isUsbDspBypassActive(): Boolean =
         appSettings.audioRoutingMode.value == "app" && appSettings.connectedUsbAudioOutput.value
 
+    private fun isLiteModeOffloadEnforced(): Boolean =
+        appSettings.batterySaverActive.value && appSettings.batterySaverEnableOffload.value
+
+    private fun isEffectBypassActive(): Boolean =
+        isUsbDspBypassActive() || isLiteModeOffloadEnforced()
+
     private fun applyUsbExclusiveRoutingPreference() {
         if (!::rhythmPlayerEngine.isInitialized) {
             return
@@ -2045,7 +2187,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return
         }
         applyUsbExclusiveRoutingPreference()
-        val isBitPerfect = isUsbDspBypassActive()
+        val bypassEffects = isEffectBypassActive()
         player.apply {
             // Audio normalization - NOT IMPLEMENTED
             // if (appSettings.audioNormalization.value) {
@@ -2054,10 +2196,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         // Apply Replay Gain settings
-        rhythmPlayerEngine.applyReplayGainSettings(if (isBitPerfect) false else appSettings.replayGain.value)
+        rhythmPlayerEngine.applyReplayGainSettings(if (bypassEffects) false else appSettings.replayGain.value)
 
         // Apply skip silence setting
-        rhythmPlayerEngine.setSkipSilenceEnabled(if (isBitPerfect) false else appSettings.skipSilenceEnabled.value)
+        rhythmPlayerEngine.setSkipSilenceEnabled(if (bypassEffects) false else appSettings.skipSilenceEnabled.value)
 
         // Crossfade is now managed by TransitionController + RhythmPlayerEngine
         // Settings are read reactively from AppSettings by the controller
@@ -2295,6 +2437,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         else -> Player.REPEAT_MODE_OFF
                     }
                     player.repeatMode = nextRepeatMode
+                    if (appSettings.repeatModePersistence.value) {
+                        appSettings.setSavedRepeatMode(nextRepeatMode)
+                    }
                     updateWidgetFromMediaItem(player.currentMediaItem)
                 }
             }
@@ -2333,12 +2478,28 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private var queueSnapshotSignature: List<String> = emptyList()
     private data class PlaybackQueueSnapshot(val items: List<MediaItem>, val currentIndex: Int, val revision: Long)
 
-    private fun tokenizedQueueItem(item: MediaItem): MediaItem {
-        if (!item.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).isNullOrBlank()) return item
+    private fun tokenizedQueueItem(item: MediaItem, usedTokens: MutableSet<String>? = null): MediaItem {
+        val existing = item.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
+        if (!existing.isNullOrBlank() && (usedTokens == null || usedTokens.add(existing))) return item
+        val freshToken = java.util.UUID.randomUUID().toString()
+        usedTokens?.add(freshToken)
         val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
-            putString(PlayNextCommand.ENTRY_TOKEN, java.util.UUID.randomUUID().toString())
+            putString(PlayNextCommand.ENTRY_TOKEN, freshToken)
         }
         return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
+    }
+
+    private fun currentQueueTokenSet(): MutableSet<String> {
+        val set = HashSet<String>()
+        val virtual = btVirtualOriginalQueue
+        if (virtual != null) {
+            virtual.forEach { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN)?.takeIf(String::isNotBlank)?.let(set::add) }
+        } else if (::player.isInitialized) {
+            for (i in 0 until player.mediaItemCount) {
+                player.getMediaItemAt(i).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN)?.takeIf(String::isNotBlank)?.let(set::add)
+            }
+        }
+        return set
     }
 
     private fun playbackQueueSnapshot(): PlaybackQueueSnapshot {
@@ -2371,6 +2532,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun editQueueEntry(token: String, operation: String, target: String?): Bundle {
+        snapAndCancelCrossfade()
         val snapshot = playbackQueueSnapshot()
         val tokens = snapshot.items.map { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty() }
         val plan = planQueueEntryEdit(tokens, snapshot.currentIndex, pendingPlayNextTokens, token, operation, target)
@@ -2420,7 +2582,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         player.removeMediaItem(index)
                         physical.removeAt(index)
                     }
-                    if (player.shuffleModeEnabled) {
+                    if (player.shuffleModeEnabled && appSettings.shuffleUsesExoplayer.value) {
                         val positions = physical.withIndex().associate { it.value to it.index }
                         (rhythmPlayerEngine.masterPlayer as ExoPlayer).setShuffleOrder(
                             chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(
@@ -2441,6 +2603,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                                 physical.add(destination, physical.removeAt(from))
                             }
                         }
+                        if (player.shuffleModeEnabled) {
+                            (rhythmPlayerEngine.masterPlayer as ExoPlayer).setShuffleOrder(
+                                chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(
+                                    IntArray(physical.size) { it }
+                                )
+                            )
+                        }
                     }
                 } finally { isMutatingBtVirtualQueue = false }
             }
@@ -2460,11 +2629,38 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         val items = snapshot.items
         val index = snapshot.currentIndex
         if (items.isEmpty() || index !in items.indices) return
-        val tokens = items.map { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty() }
-        val pending = remainingPlayNext(tokens, index, pendingPlayNextTokens)
-        val present = tokens.toSet()
-        appSettings.savePlaybackQueue(SavedPlaybackQueue(items.map { it.mediaId }, tokens, pending,
-            originalQueueTokens.filter { it in present }, player.shuffleModeEnabled), index, player.currentPosition)
+        val rawTokens = items.map { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty() }
+        val rawPending = remainingPlayNext(rawTokens, index, pendingPlayNextTokens)
+        val pendingSet = rawPending.toHashSet()
+        val discardContextTail = appSettings.contextQueuePersistence.value == "EPHEMERAL"
+        val keptIndices = if (discardContextTail) {
+            items.indices.filter { i ->
+                val isUpcomingAutoContext =
+                    i > index &&
+                        items[i].mediaMetadata.extras?.getBoolean(PlayNextCommand.CONTEXT_AUTO_ADDED) == true &&
+                        rawTokens[i] !in pendingSet
+                !isUpcomingAutoContext
+            }
+        } else {
+            items.indices.toList()
+        }
+        val persistedItems = keptIndices.map { items[it] }
+        val persistedTokens = keptIndices.map { rawTokens[it] }
+        val persistedIndex = keptIndices.indexOf(index).coerceAtLeast(0)
+        val persistedPending = remainingPlayNext(persistedTokens, persistedIndex, rawPending)
+        val present = persistedTokens.toSet()
+        val effectiveShuffle = if (btVirtualOriginalQueue != null) btVirtualOriginalShuffleMode else player.shuffleModeEnabled
+        appSettings.savePlaybackQueue(
+            SavedPlaybackQueue(
+                persistedItems.map { it.mediaId },
+                persistedTokens,
+                persistedPending,
+                originalQueueTokens.filter { it in present },
+                effectiveShuffle
+            ),
+            persistedIndex,
+            player.currentPosition
+        )
     }
 
     private fun publishVirtualQueueState() {
@@ -2562,6 +2758,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 val nextPlayed = if (plan.startsNewCycle)
                     setOfNotNull(player.currentMediaItem?.mediaId).intersect(libraryIds) else played
                 val resumeAtEnd = player.playbackState == Player.STATE_ENDED && player.playWhenReady
+                snapAndCancelCrossfade()
                 if (btVirtualOriginalQueue != null) {
                     if (plan.startsNewCycle && btVirtualHistory.size > 50) {
                         val compact = btVirtualHistory.takeLast(50).map { it.mediaItem } +
@@ -2579,43 +2776,47 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     btVirtualUpcoming.addAll(additions.mapIndexed { i, item -> BtVirtualQueueItem(item, existing.size + i) })
                     appSettings.setLibraryCyclePlayedIds(nextPlayed)
                     publishVirtualQueueState()
-                    if (resumeAtEnd) btVirtualAdvance()
+                    if (resumeAtEnd) btVirtualAdvance(bypassDebounce = true)
                 } else {
-                    if (plan.startsNewCycle) {
-                        val snapshot = playbackQueueSnapshot()
-                        val removableTokens = snapshot.items.take((snapshot.currentIndex - 50).coerceAtLeast(0))
-                            .mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) }.toSet()
-                        val removable = (0 until player.mediaItemCount).filter { i ->
-                            player.getMediaItemAt(i).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) in removableTokens
+                    val alreadyMutating = isMutatingBtVirtualQueue
+                    isMutatingBtVirtualQueue = true
+                    try {
+                        if (plan.startsNewCycle) {
+                            val snapshot = playbackQueueSnapshot()
+                            val removableTokens = snapshot.items.take((snapshot.currentIndex - 50).coerceAtLeast(0))
+                                .mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) }.toSet()
+                            val removable = (0 until player.mediaItemCount).filter { i ->
+                                player.getMediaItemAt(i).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) in removableTokens
+                            }
+                            val ranges = mutableListOf<IntRange>()
+                            for (i in removable) {
+                                val last = ranges.lastOrNull()
+                                if (last != null && i == last.last + 1) ranges[ranges.lastIndex] = last.first..i
+                                else ranges.add(i..i)
+                            }
+                            for (range in ranges.asReversed()) player.removeMediaItems(range.first, range.last + 1)
                         }
-                        val ranges = mutableListOf<IntRange>()
-                        for (i in removable) {
-                            val last = ranges.lastOrNull()
-                            if (last != null && i == last.last + 1) ranges[ranges.lastIndex] = last.first..i
-                            else ranges.add(i..i)
+                        val oldOrder = mutableListOf<Int>()
+                        val timeline = player.currentTimeline
+                        var index = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
+                        val visited = hashSetOf<Int>()
+                        while (index != C.INDEX_UNSET && visited.add(index)) {
+                            oldOrder.add(index)
+                            index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
                         }
-                        for (range in ranges.asReversed()) player.removeMediaItems(range.first, range.last + 1)
-                    }
-                    val oldOrder = mutableListOf<Int>()
-                    val timeline = player.currentTimeline
-                    var index = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
-                    val visited = hashSetOf<Int>()
-                    while (index != C.INDEX_UNSET && visited.add(index)) {
-                        oldOrder.add(index)
-                        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
-                    }
-                    val insertion = player.mediaItemCount
-                    player.addMediaItems(additions)
-                    if (player.shuffleModeEnabled) {
-                        (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
-                            chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(
-                                (oldOrder + (insertion until insertion + additions.size)).toIntArray()))
-                    }
-                    appSettings.setLibraryCyclePlayedIds(nextPlayed)
-                    if (resumeAtEnd) {
-                        player.seekToNextMediaItem()
-                        player.prepare()
-                    }
+                        val insertion = player.mediaItemCount
+                        player.addMediaItems(additions)
+                        if (player.shuffleModeEnabled) {
+                            (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
+                                chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(
+                                    (oldOrder + (insertion until insertion + additions.size)).toIntArray()))
+                        }
+                        appSettings.setLibraryCyclePlayedIds(nextPlayed)
+                        if (resumeAtEnd) {
+                            player.seekToNextMediaItem()
+                            player.prepare()
+                        }
+                    } finally { isMutatingBtVirtualQueue = alreadyMutating }
                     persistServiceQueue()
                 }
                 libraryContinuationActive = true
@@ -2634,13 +2835,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     /** All controller, notification and app shuffle changes operate on the real queue. */
-    private fun setQueueShuffle(enabled: Boolean, force: Boolean = false, freshSelection: Boolean = false) {
+    private fun setQueueShuffle(
+        enabled: Boolean,
+        force: Boolean = false,
+        freshSelection: Boolean = false,
+        preservePending: Boolean = false
+    ) {
         val raw = rhythmPlayerEngine.masterPlayer as ExoPlayer
         val wasEnabled = if (btVirtualOriginalQueue != null) btVirtualOriginalShuffleMode else raw.shuffleModeEnabled
         if (!force && wasEnabled == enabled) return
         // A preloaded crossfade must not later restore an obsolete queue snapshot.
-        if (rhythmPlayerEngine.isTransitionRunning()) rhythmPlayerEngine.snapCompleteTransition()
-        if (::transitionController.isInitialized) transitionController.cancelPendingTransition()
+        snapAndCancelCrossfade()
         val snapshot = playbackQueueSnapshot()
         if (snapshot.currentIndex !in snapshot.items.indices) {
             raw.shuffleModeEnabled = enabled
@@ -2651,8 +2856,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             originalQueueTokens.clear()
             originalQueueTokens.addAll(tokens)
         }
-        val plan = planQueueShuffle(tokens, snapshot.currentIndex, pendingPlayNextTokens,
-            originalQueueTokens, enabled, freshSelection = freshSelection)
+        val plan = planQueueShuffle(
+            tokens, snapshot.currentIndex, pendingPlayNextTokens,
+            originalQueueTokens, enabled, freshSelection = freshSelection,
+            preservePending = preservePending
+        )
         val byToken = tokens.zip(snapshot.items).toMap()
         val ordered = plan.order.map(byToken::getValue)
         val current = plan.order.indexOf(tokens[snapshot.currentIndex])
@@ -2684,14 +2892,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     private fun enqueuePlayNext(items: List<MediaItem>, listPlayback: Boolean): Bundle {
         require(items.isNotEmpty())
-        if (rhythmPlayerEngine.isTransitionRunning()) rhythmPlayerEngine.snapCompleteTransition()
-        if (::transitionController.isInitialized) transitionController.cancelPendingTransition()
-        val virtual = btVirtualOriginalQueue?.takeIf { btVirtualQueueActive() }
+        snapAndCancelCrossfade()
+        val virtual = btVirtualOriginalQueue
         val original = virtual ?: List(player.mediaItemCount) { player.getMediaItemAt(it) }
         val current = if (virtual != null) btVirtualCurrentOriginalIndex else player.currentMediaItemIndex
         val currentIndex = current.takeIf { it in original.indices } ?: -1
         val order = if (virtual != null) {
-            btVirtualHistory.map { it.originalIndex } + listOf(currentIndex) +
+            btVirtualHistory.map { it.originalIndex } +
+                (if (currentIndex >= 0) listOf(currentIndex) else emptyList()) +
                 btVirtualUpcoming.map { it.originalIndex }
         } else {
             val timeline = player.currentTimeline
@@ -2708,42 +2916,85 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             original.map { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) },
             currentIndex, order, pendingPlayNextTokens, items.size, listPlayback
         )
+        val usedTokens = currentQueueTokenSet()
         val additions = items.map { item ->
+            var token: String
+            do {
+                val base = java.util.UUID.randomUUID().toString()
+                token = if (listPlayback) LIST_PLAYBACK_TOKEN_PREFIX + base else base
+            } while (!usedTokens.add(token))
             val extras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
-                val token = java.util.UUID.randomUUID().toString()
-                putString(PlayNextCommand.ENTRY_TOKEN, if (listPlayback) LIST_PLAYBACK_TOKEN_PREFIX + token else token)
+                putString(PlayNextCommand.ENTRY_TOKEN, token)
+                remove(PlayNextCommand.CONTEXT_AUTO_ADDED)
             }
             item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
         }
-        if (virtual != null) {
-            val edited = original.toMutableList().apply { addAll(plan.insertionIndex, additions) }
-            btVirtualOriginalQueue = edited
-            fun remap(index: Int) = if (index >= plan.insertionIndex) index + additions.size else index
-            btVirtualCurrentOriginalIndex = remap(currentIndex)
-            btVirtualHistory.clear()
-            btVirtualHistory.addAll(plan.playbackOrder.take(plan.displayCurrentIndex).map { BtVirtualQueueItem(edited[it], it) })
-            btVirtualUpcoming.clear()
-            btVirtualUpcoming.addAll(plan.playbackOrder.drop(plan.displayCurrentIndex + 1).map { BtVirtualQueueItem(edited[it], it) })
-            publishVirtualQueueState()
-        } else {
-            player.addMediaItems(plan.insertionIndex, additions)
-            if (player.shuffleModeEnabled) {
-                (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
-                    chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(plan.playbackOrder.toIntArray())
-                )
+        val alreadyMutating = isMutatingBtVirtualQueue
+        isMutatingBtVirtualQueue = true
+        try {
+            if (virtual != null) {
+                val edited = original.toMutableList().apply { addAll(plan.insertionIndex, additions) }
+                btVirtualOriginalQueue = edited
+                fun remap(index: Int) = if (index >= plan.insertionIndex) index + additions.size else index
+                btVirtualCurrentOriginalIndex = if (currentIndex >= 0) remap(currentIndex) else 0
+                btVirtualHistory.clear()
+                btVirtualHistory.addAll(plan.playbackOrder.take(plan.displayCurrentIndex.coerceAtLeast(0)).map { BtVirtualQueueItem(edited[it], it) })
+                btVirtualUpcoming.clear()
+                btVirtualUpcoming.addAll(plan.playbackOrder.drop(plan.displayCurrentIndex + 1).map { BtVirtualQueueItem(edited[it], it) })
+            } else {
+                player.addMediaItems(plan.insertionIndex, additions)
+                if (player.shuffleModeEnabled && appSettings.shuffleUsesExoplayer.value) {
+                    (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
+                        chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(plan.playbackOrder.toIntArray())
+                    )
+                } else {
+                    val expectedTokens = plan.playbackOrder.map { idx ->
+                        player.getMediaItemAt(idx).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty()
+                    }
+                    val physical = MutableList(player.mediaItemCount) { i ->
+                        player.getMediaItemAt(i).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty()
+                    }
+                    if (physical != expectedTokens) {
+                        expectedTokens.forEachIndexed { destination, entry ->
+                            if (physical[destination] != entry) {
+                                val from = physical.indexOf(entry)
+                                if (from >= 0) {
+                                    player.moveMediaItem(from, destination)
+                                    physical.add(destination, physical.removeAt(from))
+                                }
+                            }
+                        }
+                    }
+                    if (player.shuffleModeEnabled) {
+                        (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
+                            chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(
+                                IntArray(player.mediaItemCount) { it }
+                            )
+                        )
+                    }
+                }
             }
+            pendingPlayNextTokens.clear()
+            pendingPlayNextTokens.addAll(plan.remainingPending)
+            if (!listPlayback) {
+                pendingPlayNextTokens.addAll(additions.mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) })
+            }
+        } finally {
+            isMutatingBtVirtualQueue = alreadyMutating
         }
-        pendingPlayNextTokens.clear()
-        pendingPlayNextTokens.addAll(plan.remainingPending)
-        if (!listPlayback) {
-            pendingPlayNextTokens.addAll(additions.mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) })
+        if (virtual != null) {
+            publishVirtualQueueState()
         }
         // Adding to a paused/active queue does not resume it or seek away from its current song.
         if (currentIndex == -1 || player.playbackState == Player.STATE_ENDED) {
             if (virtual != null) {
-                btVirtualAdvance()
+                btVirtualAdvance(bypassDebounce = true)
             } else {
-                player.seekToDefaultPosition(plan.insertionIndex)
+                val firstAddedToken = additions.firstOrNull()?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
+                val targetIndex = (0 until player.mediaItemCount).firstOrNull { i ->
+                    player.getMediaItemAt(i).mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) == firstAddedToken
+                } ?: plan.insertionIndex.coerceIn(0, (player.mediaItemCount - 1).coerceAtLeast(0))
+                player.seekToDefaultPosition(targetIndex)
                 player.prepare()
             }
             player.play()
@@ -2760,9 +3011,92 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    /** Append user-queued songs to the end of the real queue without disrupting Legacy Car Mode or active playback. */
+    private fun enqueueAddToEnd(items: List<MediaItem>): Bundle {
+        require(items.isNotEmpty())
+        snapAndCancelCrossfade()
+        val usedTokens = currentQueueTokenSet()
+        val additions = items.map { item ->
+            val cleanExtras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                remove(PlayNextCommand.CONTEXT_AUTO_ADDED)
+            }
+            tokenizedQueueItem(
+                item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(cleanExtras).build()).build(),
+                usedTokens
+            )
+        }
+        val virtual = btVirtualOriginalQueue
+        val wasEmpty = if (virtual != null) virtual.isEmpty() else player.mediaItemCount == 0
+        val wasEnded = player.playbackState == Player.STATE_ENDED
+        val wasIdleAndEmpty = wasEmpty && player.playbackState == Player.STATE_IDLE
+        val alreadyMutating = isMutatingBtVirtualQueue
+        val insertionDisplayIndex: Int
+        val currentDisplayIndex: Int
+        isMutatingBtVirtualQueue = true
+        try {
+            if (virtual != null) {
+                insertionDisplayIndex = btVirtualHistory.size + (if (btVirtualCurrentOriginalIndex in virtual.indices) 1 else 0) + btVirtualUpcoming.size
+                currentDisplayIndex = btVirtualHistory.size
+                val baseSize = virtual.size
+                btVirtualOriginalQueue = virtual + additions
+                btVirtualUpcoming.addAll(additions.mapIndexed { i, item -> BtVirtualQueueItem(item, baseSize + i) })
+            } else {
+                val oldOrder = mutableListOf<Int>()
+                val timeline = player.currentTimeline
+                var cursor = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
+                val visited = hashSetOf<Int>()
+                while (cursor != C.INDEX_UNSET && visited.add(cursor)) {
+                    oldOrder.add(cursor)
+                    cursor = timeline.getNextWindowIndex(cursor, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+                }
+                insertionDisplayIndex = oldOrder.size
+                currentDisplayIndex = oldOrder.indexOf(player.currentMediaItemIndex).coerceAtLeast(0)
+                val insertion = player.mediaItemCount
+                (player as? RhythmForwardingPlayer)?.addMediaItemsRaw(additions) ?: player.addMediaItems(additions)
+                if (player.shuffleModeEnabled) {
+                    val newOrder = if (appSettings.shuffleUsesExoplayer.value) {
+                        (oldOrder + (insertion until insertion + additions.size)).toIntArray()
+                    } else {
+                        IntArray(player.mediaItemCount) { it }
+                    }
+                    (rhythmPlayerEngine.masterPlayer as? ExoPlayer)?.setShuffleOrder(
+                        chromahub.rhythm.app.infrastructure.service.player.RhythmShuffleOrder(newOrder)
+                    )
+                }
+            }
+            originalQueueTokens.addAll(additions.mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) })
+        } finally {
+            isMutatingBtVirtualQueue = alreadyMutating
+        }
+        if (virtual != null) {
+            publishVirtualQueueState()
+        }
+        if (wasEmpty || wasEnded) {
+            if (virtual != null) {
+                btVirtualAdvance(bypassDebounce = true)
+            } else if (wasEnded && !wasEmpty) {
+                player.seekToNextMediaItem()
+                player.prepare()
+            } else {
+                player.seekToDefaultPosition(0)
+                player.prepare()
+            }
+            if (wasIdleAndEmpty || wasEnded) player.play()
+        } else if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        }
+        persistServiceQueue()
+        return Bundle().apply {
+            putBoolean(PlayNextCommand.VIRTUAL_QUEUE, virtual != null)
+            putInt(PlayNextCommand.INSERTION_INDEX, insertionDisplayIndex)
+            putInt(PlayNextCommand.CURRENT_INDEX, currentDisplayIndex)
+        }
+    }
+
     /** Clear the service-owned queue in one command, without rebuilding its AVRCP view. */
     private fun clearQueueExceptCurrent() {
-        val keep = player.currentMediaItem ?: return
+        val keep = player.currentMediaItem?.let(::canonicalizeMediaItem) ?: return
+        snapAndCancelCrossfade()
         queueClearedByUser = true
         libraryContinuationJob?.cancel()
         libraryContinuationActive = false
@@ -2824,10 +3158,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         (appSettings.stopPlaybackOnZeroVolume.value && appSettings.useSystemVolume.value &&
                             audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0)) return@collectLatest
                     player.shuffleModeEnabled = appSettings.shuffleModePersistence.value && appSettings.savedShuffleState.value
-                    player.repeatMode = when (appSettings.savedRepeatMode.value) {
-                        1 -> Player.REPEAT_MODE_ALL
-                        2 -> Player.REPEAT_MODE_ONE
-                        else -> Player.REPEAT_MODE_OFF
+                    player.repeatMode = if (appSettings.repeatModePersistence.value) {
+                        when (appSettings.savedRepeatMode.value) {
+                            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+                            else -> Player.REPEAT_MODE_OFF
+                        }
+                    } else {
+                        Player.REPEAT_MODE_OFF
                     }
                     player.setMediaItems(saved.mediaItems, saved.startIndex, saved.startPositionMs)
                 }
@@ -2867,10 +3205,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         // Android 15+ requires a foreground service before that request when the UI is hidden.
         // Do this only for playback starts, never for Media3's lyric/notification wakeups.
         val item = player.currentMediaItem
+        val canonical = serviceBtCanonicalSong?.takeIf { it.id == item?.mediaId }
         startForegroundWithNotification(
-            serviceBtCanonicalSong?.title ?: item?.mediaMetadata?.title?.toString()
+            canonical?.title ?: item?.mediaMetadata?.title?.toString()
                 ?: getString(chromahub.rhythm.app.R.string.service_rhythm_music),
-            serviceBtCanonicalSong?.artist ?: item?.mediaMetadata?.artist?.toString().orEmpty())
+            canonical?.artist ?: item?.mediaMetadata?.artist?.toString().orEmpty())
     }
 
     /** Switch only for an explicit queue replacement; never send MA sentinel URIs to ExoPlayer. */
@@ -2930,6 +3269,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         private var ownedMetadataReplacement: OwnedMetadataReplacement? = null
         @Volatile private var injectedTitle: CharSequence? = null
         @Volatile private var injectedArtist: CharSequence? = null
+        @Volatile private var injectedMediaId: String? = null
+        @Volatile private var injectedEntryToken: String? = null
 
         override fun addListener(listener: Player.Listener) {
             if (metadataListenerBridges.containsKey(listener)) return
@@ -2992,10 +3333,20 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         override fun getMediaMetadata(): androidx.media3.common.MediaMetadata {
             val base = super.getMediaMetadata()
             val title = injectedTitle ?: return base
+            val currentItem = super.getCurrentMediaItem()
+            val expectedMediaId = injectedMediaId
+            if (expectedMediaId != null && currentItem?.mediaId != expectedMediaId) {
+                return base
+            }
+            val expectedToken = injectedEntryToken
+            val currentToken = currentItem?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
+            if (!expectedToken.isNullOrBlank() && !currentToken.isNullOrBlank() && currentToken != expectedToken) {
+                return base
+            }
             return base.buildUpon()
                 .setTitle(title)
                 .setArtist(injectedArtist ?: base.artist)
-                .setExtras(serviceBtCanonicalSong?.takeIf { it.id == super.getCurrentMediaItem()?.mediaId }
+                .setExtras(serviceBtCanonicalSong?.takeIf { it.id == currentItem?.mediaId }
                     ?.let { buildServiceBtCanonicalMetadataExtras(it, base.extras) } ?: base.extras)
                 .build()
         }
@@ -3031,22 +3382,29 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (btVirtualOriginalRepeatMode == safeMode) return
 
             btVirtualOriginalRepeatMode = safeMode
+            if (appSettings.repeatModePersistence.value) {
+                appSettings.setSavedRepeatMode(safeMode)
+            }
             injectionListeners.forEach { it.onRepeatModeChanged(safeMode) }
             notifyBtCommandsChanged()
             Log.d(TAG, "Legacy car mode: effective repeat mode changed to $safeMode")
         }
 
-        fun injectLyricMetadata(title: CharSequence?, artist: CharSequence?) {
+        fun injectLyricMetadata(title: CharSequence?, artist: CharSequence?, mediaId: String? = super.getCurrentMediaItem()?.mediaId) {
             injectedTitle = title
             injectedArtist = artist
+            injectedMediaId = mediaId
+            injectedEntryToken = super.getCurrentMediaItem()?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
             val md = getMediaMetadata()
             injectionListeners.forEach { it.onMediaMetadataChanged(md) }
         }
 
         fun clearLyricMetadata() {
-            if (injectedTitle == null && injectedArtist == null) return
+            if (injectedTitle == null && injectedArtist == null && injectedMediaId == null && injectedEntryToken == null) return
             injectedTitle = null
             injectedArtist = null
+            injectedMediaId = null
+            injectedEntryToken = null
             val md = getMediaMetadata()
             injectionListeners.forEach { it.onMediaMetadataChanged(md) }
         }
@@ -3057,12 +3415,24 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
          * edits while legacy car mode exposes its temporary single-item queue.
          */
         fun replaceLyricMetadata(index: Int, mediaItem: MediaItem) {
+            val current = super.getMediaItemAt(index)
             val updated = tokenizedQueueItem(mediaItem)
-            ownedMetadataReplacement = OwnedMetadataReplacement(index, super.getMediaItemAt(index), updated)
-            // Keep the Android16 metadata replacement used by AVRCP. Its public
-            // metadata callback still fires, but it must not republish a full
-            // multi-thousand-item queue to SystemUI for each lyric line.
-            super.replaceMediaItem(index, updated)
+            if (current == updated) return
+            ownedMetadataReplacement = OwnedMetadataReplacement(index, current, updated)
+            isApplyingOwnedMetadataReplacement = true
+            try {
+                // Keep the Android16 metadata replacement used by AVRCP. Its public
+                // metadata callback still fires, but it must not republish a full
+                // multi-thousand-item queue to SystemUI for each lyric line.
+                super.replaceMediaItem(index, updated)
+            } finally {
+                isApplyingOwnedMetadataReplacement = false
+                ownedMetadataReplacement = null
+            }
+        }
+
+        fun addMediaItemsRaw(mediaItems: List<MediaItem>) {
+            super.addMediaItems(mediaItems)
         }
 
         /**
@@ -3071,34 +3441,92 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
          * never applies to the temporary single-item AVRCP view.
          */
         private fun restoreBeforeExternalQueueMutation() {
-            if (btVirtualQueueActive() && !isMutatingBtVirtualQueue && btVirtualOriginalQueue != null) {
+            if (!isMutatingBtVirtualQueue && btVirtualOriginalQueue != null) {
                 restoreQueueFromBtVirtual()
             }
         }
 
+        private fun mapCollapsedIndex(index: Int): Int {
+            val virtual = btVirtualOriginalQueue ?: return index
+            if (isMutatingBtVirtualQueue) return index
+            return if (index == 0 && btVirtualCurrentOriginalIndex in virtual.indices) {
+                btVirtualCurrentOriginalIndex
+            } else {
+                index.coerceIn(0, (virtual.size - 1).coerceAtLeast(0))
+            }
+        }
+
+        private fun capturePreservedPending(mediaItems: List<MediaItem>): List<MediaItem> {
+            if (isMutatingBtVirtualQueue || musicAssistantPlayer != null) return emptyList()
+            val extras = mediaItems.firstOrNull()?.mediaMetadata?.extras
+            if (extras?.getBoolean(PlayNextCommand.RESTORED_TRAVERSAL) == true) return emptyList()
+            if (extras?.getBoolean(PlayNextCommand.PRESERVE_PENDING) != true) return emptyList()
+            if (pendingPlayNextTokens.isEmpty()) return emptyList()
+            val snapshot = playbackQueueSnapshot()
+            if (snapshot.items.isEmpty() || snapshot.currentIndex !in snapshot.items.indices) return emptyList()
+            val tokens = snapshot.items.map { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN).orEmpty() }
+            val remaining = remainingPlayNext(tokens, snapshot.currentIndex, pendingPlayNextTokens)
+            if (remaining.isEmpty()) return emptyList()
+            val byToken = tokens.zip(snapshot.items).toMap()
+            return remaining.mapNotNull { byToken[it]?.let(::canonicalizeMediaItem) }
+        }
+
         private inline fun replaceQueueWithSavedTraversal(
-            mediaItems: List<MediaItem>, replace: (List<MediaItem>) -> Unit
+            mediaItems: List<MediaItem>,
+            startIndex: Int = 0,
+            replace: (List<MediaItem>, Int) -> Unit
         ) {
             // Music Assistant owns its own occurrence IDs, ordering and shuffle command.
-            if (musicAssistantPlayer != null) { replace(mediaItems); return }
+            if (musicAssistantPlayer != null) { replace(mediaItems, startIndex); return }
+            val internalMutation = isMutatingBtVirtualQueue
+            if (internalMutation) {
+                val usedTokens = HashSet<String>()
+                replace(mediaItems.map { tokenizedQueueItem(it, usedTokens) }, startIndex)
+                return
+            }
+            snapAndCancelCrossfade()
+            val preservedPendingItems = capturePreservedPending(mediaItems)
+            restoreBeforeExternalQueueMutation()
             val extras = mediaItems.firstOrNull()?.mediaMetadata?.extras
             val restored = extras?.getBoolean(PlayNextCommand.RESTORED_TRAVERSAL) == true
             val requestedShuffle = if (extras?.containsKey(PlayNextCommand.REQUESTED_SHUFFLE) == true)
                 extras.getBoolean(PlayNextCommand.REQUESTED_SHUFFLE) else shuffleModeEnabled
-            val items = mediaItems.map { item ->
+            val usedTokens = HashSet<String>()
+            val preservedClean = preservedPendingItems.map { item ->
                 val clean = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
                     remove(PlayNextCommand.RESTORED_TRAVERSAL)
                     remove(PlayNextCommand.REQUESTED_SHUFFLE)
                     remove(PlayNextCommand.RESTORED_PENDING)
                     remove(PlayNextCommand.RESTORED_ORIGINAL)
+                    remove(PlayNextCommand.PRESERVE_PENDING)
+                    remove(PlayNextCommand.CONTEXT_AUTO_ADDED)
                 }
-                tokenizedQueueItem(item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(clean).build()).build())
+                tokenizedQueueItem(item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(clean).build()).build(), usedTokens)
             }
-            val internalMutation = isMutatingBtVirtualQueue
-            if (internalMutation) { replace(items); return }
-            restoringSavedQueue = true
+            val baseItems = mediaItems.map { item ->
+                val clean = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                    remove(PlayNextCommand.RESTORED_TRAVERSAL)
+                    remove(PlayNextCommand.REQUESTED_SHUFFLE)
+                    remove(PlayNextCommand.RESTORED_PENDING)
+                    remove(PlayNextCommand.RESTORED_ORIGINAL)
+                    remove(PlayNextCommand.PRESERVE_PENDING)
+                }
+                tokenizedQueueItem(item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(clean).build()).build(), usedTokens)
+            }
+            val safeStart = startIndex.coerceIn(0, (baseItems.size - 1).coerceAtLeast(0))
+            val items = if (preservedClean.isNotEmpty() && baseItems.isNotEmpty()) {
+                val insertAt = (safeStart + 1).coerceAtMost(baseItems.size)
+                baseItems.take(insertAt) + preservedClean + baseItems.drop(insertAt)
+            } else {
+                baseItems
+            }
+            val preservedTokens = preservedClean.mapNotNull { it.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN) }
+            val previousRestoring = restoringSavedQueue
+            val previousMutating = isMutatingBtVirtualQueue
+            if (restored) restoringSavedQueue = true
+            isMutatingBtVirtualQueue = true
             try {
-                replace(items)
+                replace(items, safeStart)
                 val tokens = items.map { it.mediaMetadata.extras!!.getString(PlayNextCommand.ENTRY_TOKEN)!! }
                 originalQueueTokens.clear()
                 originalQueueTokens.addAll(if (restored)
@@ -3112,159 +3540,206 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     pendingPlayNextTokens.clear()
                     pendingPlayNextTokens.addAll(remainingPlayNext(tokens, raw.currentMediaItemIndex,
                         extras?.getStringArrayList(PlayNextCommand.RESTORED_PENDING).orEmpty()))
-                } else if (!requestedShuffle) {
-                    (rhythmPlayerEngine.masterPlayer as ExoPlayer).shuffleModeEnabled = false
-                } else if (items.isNotEmpty()) {
-                    // Starting a shuffled context has no played prefix yet: every other
-                    // occurrence belongs after the explicitly selected starting song.
-                    setQueueShuffle(requestedShuffle, force = true, freshSelection = requestedShuffle)
+                } else {
+                    pendingPlayNextTokens.clear()
+                    pendingPlayNextTokens.addAll(preservedTokens)
+                    if (!requestedShuffle) {
+                        (rhythmPlayerEngine.masterPlayer as ExoPlayer).shuffleModeEnabled = false
+                    } else if (items.isNotEmpty()) {
+                        // Starting a shuffled context has no played prefix yet: every other
+                        // occurrence belongs after the explicitly selected starting song
+                        // (and any preserved user-queued Play Next requests stay pinned right after it).
+                        setQueueShuffle(
+                            requestedShuffle,
+                            force = true,
+                            freshSelection = true,
+                            preservePending = preservedTokens.isNotEmpty()
+                        )
+                    }
                 }
-            } finally { restoringSavedQueue = false }
+            } finally {
+                isMutatingBtVirtualQueue = previousMutating
+                restoringSavedQueue = previousRestoring
+            }
             persistServiceQueue()
         }
 
         override fun setMediaItems(mediaItems: List<MediaItem>) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(mediaItems)) { player.setMediaItems(mediaItems); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(mediaItems) { super.setMediaItems(it) }
+            replaceQueueWithSavedTraversal(mediaItems, startIndex = 0) { items, _ -> super.setMediaItems(items) }
         }
 
         override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(mediaItems)) { player.setMediaItems(mediaItems, resetPosition); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(mediaItems) { super.setMediaItems(it, resetPosition) }
+            replaceQueueWithSavedTraversal(mediaItems, startIndex = 0) { items, _ -> super.setMediaItems(items, resetPosition) }
         }
 
         override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(mediaItems)) { player.setMediaItems(mediaItems, startIndex, startPositionMs); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(mediaItems) { super.setMediaItems(it, startIndex, startPositionMs) }
+            replaceQueueWithSavedTraversal(mediaItems, startIndex = startIndex) { items, resolvedStart ->
+                super.setMediaItems(items, resolvedStart, startPositionMs)
+            }
         }
 
         override fun setMediaItem(mediaItem: MediaItem) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(listOf(mediaItem))) { player.setMediaItem(mediaItem); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(listOf(mediaItem)) { super.setMediaItem(it.single()) }
+            replaceQueueWithSavedTraversal(listOf(mediaItem), startIndex = 0) { items, resolvedStart ->
+                if (items.size == 1) super.setMediaItem(items.single())
+                else super.setMediaItems(items, resolvedStart, 0L)
+            }
         }
 
         override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(listOf(mediaItem))) { player.setMediaItem(mediaItem, startPositionMs); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(listOf(mediaItem)) { super.setMediaItem(it.single(), startPositionMs) }
+            replaceQueueWithSavedTraversal(listOf(mediaItem), startIndex = 0) { items, resolvedStart ->
+                if (items.size == 1) super.setMediaItem(items.single(), startPositionMs)
+                else super.setMediaItems(items, resolvedStart, startPositionMs)
+            }
         }
 
         override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
             if (!isMutatingBtVirtualQueue && switchMusicSource(listOf(mediaItem))) { player.setMediaItem(mediaItem, resetPosition); return }
             if (!isMutatingBtVirtualQueue) {
-                pendingPlayNextTokens.clear()
                 libraryContinuationActive = false
                 queueClearedByUser = false
                 libraryContinuationJob?.cancel()
             }
-            restoreBeforeExternalQueueMutation()
-            replaceQueueWithSavedTraversal(listOf(mediaItem)) { super.setMediaItem(it.single(), resetPosition) }
+            replaceQueueWithSavedTraversal(listOf(mediaItem), startIndex = 0) { items, resolvedStart ->
+                if (items.size == 1) super.setMediaItem(items.single(), resetPosition)
+                else super.setMediaItems(items, resolvedStart, 0L)
+            }
         }
 
         override fun addMediaItem(mediaItem: MediaItem) {
+            if (!isMutatingBtVirtualQueue && musicAssistantPlayer == null && btVirtualOriginalQueue != null) {
+                enqueueAddToEnd(listOf(mediaItem))
+                return
+            }
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
             restoreBeforeExternalQueueMutation()
-            super.addMediaItem(tokenizedQueueItem(mediaItem))
+            super.addMediaItem(tokenizedQueueItem(mediaItem, currentQueueTokenSet()))
         }
 
         override fun addMediaItem(index: Int, mediaItem: MediaItem) {
-            if (insertIntoBtVirtualQueue(index, listOf(tokenizedQueueItem(mediaItem)))) return
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val tokenized = tokenizedQueueItem(mediaItem, currentQueueTokenSet())
+            if (insertIntoBtVirtualQueue(index, listOf(tokenized))) return
             val resolvedIndex = resolveLegacyQueueInsertionIndex(
                 requestedIndex = index,
-                legacyQueueCollapsed = btVirtualQueueActive() &&
-                    !isMutatingBtVirtualQueue &&
+                legacyQueueCollapsed = !isMutatingBtVirtualQueue &&
                     btVirtualOriginalQueue != null,
                 currentOriginalIndex = btVirtualCurrentOriginalIndex,
                 originalQueueSize = btVirtualOriginalQueue?.size ?: 0
             )
             restoreBeforeExternalQueueMutation()
-            super.addMediaItem(resolvedIndex, tokenizedQueueItem(mediaItem))
+            super.addMediaItem(resolvedIndex, tokenized)
         }
 
         override fun addMediaItems(mediaItems: List<MediaItem>) {
+            if (mediaItems.isEmpty()) return
+            if (!isMutatingBtVirtualQueue && musicAssistantPlayer == null && btVirtualOriginalQueue != null) {
+                enqueueAddToEnd(mediaItems)
+                return
+            }
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
             restoreBeforeExternalQueueMutation()
-            super.addMediaItems(mediaItems.map(::tokenizedQueueItem))
+            val used = currentQueueTokenSet()
+            super.addMediaItems(mediaItems.map { tokenizedQueueItem(it, used) })
         }
 
         override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
-            if (insertIntoBtVirtualQueue(index, mediaItems.map(::tokenizedQueueItem))) return
+            if (mediaItems.isEmpty()) return
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val used = currentQueueTokenSet()
+            val tokenized = mediaItems.map { tokenizedQueueItem(it, used) }
+            if (insertIntoBtVirtualQueue(index, tokenized)) return
             val resolvedIndex = resolveLegacyQueueInsertionIndex(
                 requestedIndex = index,
-                legacyQueueCollapsed = btVirtualQueueActive() &&
-                    !isMutatingBtVirtualQueue &&
+                legacyQueueCollapsed = !isMutatingBtVirtualQueue &&
                     btVirtualOriginalQueue != null,
                 currentOriginalIndex = btVirtualCurrentOriginalIndex,
                 originalQueueSize = btVirtualOriginalQueue?.size ?: 0
             )
             restoreBeforeExternalQueueMutation()
-            super.addMediaItems(resolvedIndex, mediaItems.map(::tokenizedQueueItem))
+            super.addMediaItems(resolvedIndex, tokenized)
         }
 
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedCurrent = mapCollapsedIndex(currentIndex)
+            val mappedNew = mapCollapsedIndex(newIndex)
             restoreBeforeExternalQueueMutation()
-            super.moveMediaItem(currentIndex, newIndex)
+            super.moveMediaItem(mappedCurrent, mappedNew)
         }
 
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedFrom = mapCollapsedIndex(fromIndex)
+            val mappedTo = if (!isMutatingBtVirtualQueue && btVirtualOriginalQueue != null && toIndex == fromIndex + 1) mappedFrom + 1 else mapCollapsedIndex(toIndex)
+            val mappedNew = mapCollapsedIndex(newIndex)
             restoreBeforeExternalQueueMutation()
-            super.moveMediaItems(fromIndex, toIndex, newIndex)
+            super.moveMediaItems(mappedFrom, mappedTo, mappedNew)
         }
 
         override fun replaceMediaItem(index: Int, mediaItem: MediaItem) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedIndex = mapCollapsedIndex(index)
             restoreBeforeExternalQueueMutation()
-            super.replaceMediaItem(index, tokenizedQueueItem(mediaItem))
+            super.replaceMediaItem(mappedIndex, tokenizedQueueItem(mediaItem))
         }
 
         override fun replaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedFrom = mapCollapsedIndex(fromIndex)
+            val mappedTo = if (!isMutatingBtVirtualQueue && btVirtualOriginalQueue != null && toIndex == fromIndex + 1) mappedFrom + 1 else mapCollapsedIndex(toIndex)
             restoreBeforeExternalQueueMutation()
-            super.replaceMediaItems(fromIndex, toIndex, mediaItems.map(::tokenizedQueueItem))
+            val used = currentQueueTokenSet()
+            super.replaceMediaItems(mappedFrom, mappedTo, mediaItems.map { tokenizedQueueItem(it, used) })
         }
 
         override fun removeMediaItem(index: Int) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedIndex = mapCollapsedIndex(index)
             restoreBeforeExternalQueueMutation()
-            super.removeMediaItem(index)
+            super.removeMediaItem(mappedIndex)
         }
 
         override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
+            if (!isMutatingBtVirtualQueue) snapAndCancelCrossfade()
+            val mappedFrom = mapCollapsedIndex(fromIndex)
+            val mappedTo = if (!isMutatingBtVirtualQueue && btVirtualOriginalQueue != null && toIndex == fromIndex + 1) mappedFrom + 1 else mapCollapsedIndex(toIndex)
             restoreBeforeExternalQueueMutation()
-            super.removeMediaItems(fromIndex, toIndex)
+            super.removeMediaItems(mappedFrom, mappedTo)
         }
 
         override fun clearMediaItems() {
             if (!isMutatingBtVirtualQueue) {
+                snapAndCancelCrossfade()
                 pendingPlayNextTokens.clear()
                 originalQueueTokens.clear()
                 appSettings.clearSavedQueue()
@@ -3280,11 +3755,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val base = super.getAvailableCommands()
             if (!btVirtualQueueActive()) return base
             val builder = base.buildUpon()
-            if (btVirtualUpcoming.isNotEmpty()) {
+            val canAdvance = btVirtualUpcoming.isNotEmpty() ||
+                (btVirtualOriginalRepeatMode == Player.REPEAT_MODE_ALL &&
+                    (btVirtualHistory.isNotEmpty() || super.getCurrentMediaItem() != null))
+            val canStepBack = btVirtualHistory.isNotEmpty() ||
+                (btVirtualOriginalRepeatMode == Player.REPEAT_MODE_ALL && btVirtualUpcoming.isNotEmpty())
+            if (canAdvance) {
                 builder.add(Player.COMMAND_SEEK_TO_NEXT)
                 builder.add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             }
-            if (btVirtualHistory.isNotEmpty()) {
+            if (canStepBack) {
                 builder.add(Player.COMMAND_SEEK_TO_PREVIOUS)
                 builder.add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             }
@@ -3307,7 +3787,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         override fun seekToPrevious() {
-            if (btVirtualQueueActive() && btVirtualHistory.isNotEmpty()) {
+            val hasVirtualPrev = btVirtualHistory.isNotEmpty() ||
+                (btVirtualOriginalRepeatMode == Player.REPEAT_MODE_ALL && btVirtualUpcoming.isNotEmpty())
+            if (btVirtualQueueActive() && hasVirtualPrev) {
                 if (currentPosition > 3000L) { seekTo(0); return }
                 if (btVirtualPrevious()) return
             }
@@ -3349,7 +3831,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     ): Boolean {
         if (musicAssistantPlayer != null) return false
         try {
-            if (!appSettings.crossfade.value || !appSettings.crossfadeOnSkip.value) {
+            if (!appSettings.crossfade.value || !appSettings.crossfadeOnSkip.value || isEffectBypassActive()) {
                 return false
             }
 
@@ -3708,10 +4190,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     }
                     if (isForPlayback) {
                         player.shuffleModeEnabled = appSettings.shuffleModePersistence.value && appSettings.savedShuffleState.value
-                        player.repeatMode = when (appSettings.savedRepeatMode.value) {
-                            1 -> Player.REPEAT_MODE_ALL
-                            2 -> Player.REPEAT_MODE_ONE
-                            else -> Player.REPEAT_MODE_OFF
+                        player.repeatMode = if (appSettings.repeatModePersistence.value) {
+                            when (appSettings.savedRepeatMode.value) {
+                                Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                        } else {
+                            Player.REPEAT_MODE_OFF
                         }
                     }
                     Log.i("RhythmPlayback", "Saved playback requested by ${controller.packageName}; play=$isForPlayback items=${saved.mediaItems.size}")
@@ -3742,6 +4228,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
             if (controller.packageName == packageName) {
                 availableCommands.add(SessionCommand(PlayNextCommand.ACTION, Bundle.EMPTY))
+                availableCommands.add(SessionCommand(PlayNextCommand.ADD_TO_END, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(PlayNextCommand.GET_QUEUE, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(QueueEntryCommand.ACTION, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(PlayNextCommand.CLEAR_EXCEPT_CURRENT, Bundle.EMPTY))
@@ -3856,6 +4343,34 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, result))
             }
+            if (customCommand.customAction == PlayNextCommand.ADD_TO_END) {
+                if (controller.packageName != packageName || !::player.isInitialized) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return try {
+                    @Suppress("DEPRECATION")
+                    val bundles = args.getParcelableArrayList<Bundle>(PlayNextCommand.ITEMS).orEmpty()
+                    val items = bundles.map { MediaItem.fromBundle(it) }
+                    if (items.isEmpty() || items.any { it.localConfiguration?.uri == null }) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } else if (items.any(MusicAssistantPlayer::isMusicAssistant) &&
+                        (!items.all(MusicAssistantPlayer::isMusicAssistant) ||
+                            (musicAssistantPlayer == null && player.mediaItemCount > 0))
+                    ) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } else if (musicAssistantPlayer?.isReleased == false || items.all(MusicAssistantPlayer::isMusicAssistant)) {
+                        if (musicAssistantPlayer == null || musicAssistantPlayer?.isReleased == true) switchMusicSource(items)
+                        musicAssistantPlayer!!.addMediaItems(items)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    } else {
+                        if (musicAssistantPlayer?.isReleased == true) switchMusicSource(items)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, enqueueAddToEnd(items)))
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Unable to append Add-to-Queue request", e)
+                    Futures.immediateFuture(SessionResult(SessionError.ERROR_UNKNOWN))
+                }
+            }
             if (customCommand.customAction == PlayNextCommand.ACTION) {
                 if (controller.packageName != packageName || !::player.isInitialized) {
                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
@@ -3900,9 +4415,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     "UPDATE_LYRICS_DATA" -> {
                         val commandSongId = args.getString("song_id")
                         val currentSongId = player.currentMediaItem?.mediaId
-                        if (commandSongId != null && commandSongId != currentSongId) {
-                            Log.d(TAG, "Ignoring stale lyrics data for mediaId=$commandSongId")
+                        if (currentSongId.isNullOrBlank() || commandSongId.isNullOrBlank() || commandSongId != currentSongId) {
+                            Log.d(TAG, "Ignoring stale lyrics data for mediaId=$commandSongId (current=$currentSongId)")
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+
+                        // If buffered lyrics belong to a different song, purge them BEFORE applying
+                        // empty-update or downgrade guards so a previous song can never block the new one.
+                        if (currentLyricsSongId != currentSongId &&
+                            (currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
+                        ) {
+                            clearLyricsState()
                         }
 
                         val texts = args.getStringArrayList("lyric_texts") ?: emptyList()
@@ -3917,7 +4440,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                             emptyList()
                         }
                         val incomingHasLyrics = texts.isNotEmpty() || plainLines.isNotEmpty()
-                        val currentHasLyrics = currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty()
+                        val currentHasLyrics = currentLyricsSongId == currentSongId &&
+                            (currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
                         if (!incomingHasLyrics) {
                             if (currentHasLyrics) {
                                 Log.d(TAG, "Ignoring empty lyrics update for mediaId=$currentSongId")
@@ -3933,8 +4457,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                             original = texts,
                             supplemental = translations
                         )
-                        val currentHasRomanization = currentLyricsHaveUsableRomanization()
-                        val currentHasTranslation = currentLyricsHaveUsableTranslation()
+                        val currentHasRomanization = currentLyricsHaveUsableRomanization(currentSongId)
+                        val currentHasTranslation = currentLyricsHaveUsableTranslation(currentSongId)
                         if (
                             (appSettings.effectiveBluetoothLyricsProfile().textMode ==
                                 BluetoothLyricsTextMode.ROMANIZATION &&
@@ -3958,6 +4482,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         currentLyricRomanizations = romanizations
                         currentLyricTimestamps = timestamps
                         currentPlainLyricsLines = plainLines
+                        currentLyricsSongId = currentSongId
                         currentLyricsSource = incomingSource
 
                         currentLyricIndex = -1
@@ -3988,7 +4513,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
                     "UPDATE_ACTIVE_LYRIC" -> {
                         val commandSongId = args.getString("song_id")
-                        if (commandSongId != null && commandSongId != player.currentMediaItem?.mediaId) {
+                        val currentMediaItem = player.currentMediaItem
+                        if (commandSongId != null && commandSongId != currentMediaItem?.mediaId) {
                             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         }
                         val lyricLine = args.getString("lyric_line")
@@ -3998,32 +4524,36 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         // Update widgets
                         chromahub.rhythm.app.infrastructure.widget.glance.GlanceWidgetUpdater.updateLyrics(this@MediaPlaybackService, getProcessedLyricTexts(), lyricIndex)
                         
-                        // Update Bluetooth metadata lyrics
-                        if (appSettings.bluetoothLyricsEnabled.value) {
-                            val currentMediaItem = player.currentMediaItem
-                            if (currentMediaItem != null) {
-                                val song = convertMediaItemToSong(currentMediaItem)
-                                if (song != null) {
-                                    val bluetoothPosition = player.currentPosition +
-                                        resolvedBluetoothLyricsOffsetMs()
-                                    val bluetoothLine = if (currentLyricTimestamps.isNotEmpty()) {
-                                        resolveServiceBtLyricLine(
-                                            positionMs = bluetoothPosition,
-                                            updateCurrentIndex = false
-                                        )
-                                    } else {
-                                        lyricLine
-                                    }
-                                    statusBroadcaster.broadcastNowPlaying(
-                                        song = song,
-                                        isPlaying = player.isPlaying,
-                                        position = player.currentPosition,
-                                        queueSize = player.mediaItemCount,
-                                        queuePosition = player.currentMediaItemIndex,
-                                        bluetoothLyricsMode = true,
-                                        currentLyricLine = bluetoothLine
+                        // Broadcast status for automation apps only when status broadcast is enabled
+                        // and the service BT lyrics loop is not already broadcasting throttled updates.
+                        if (appSettings.bluetoothLyricsEnabled.value &&
+                            appSettings.broadcastStatusEnabled.value &&
+                            bluetoothLyricsLoopJob?.isActive != true &&
+                            currentMediaItem != null
+                        ) {
+                            val song = serviceBtCanonicalSong?.takeIf { it.id == currentMediaItem.mediaId }
+                                ?: convertMediaItemToSong(currentMediaItem)
+                            if (song != null) {
+                                val bluetoothPosition = player.currentPosition +
+                                    resolvedBluetoothLyricsOffsetMs()
+                                val bluetoothLine = if (currentLyricsSongId == song.id && currentLyricTimestamps.isNotEmpty()) {
+                                    resolveServiceBtLyricLine(
+                                        songId = song.id,
+                                        positionMs = bluetoothPosition,
+                                        updateCurrentIndex = false
                                     )
+                                } else {
+                                    lyricLine
                                 }
+                                statusBroadcaster.broadcastNowPlaying(
+                                    song = song,
+                                    isPlaying = player.isPlaying,
+                                    position = player.currentPosition,
+                                    queueSize = player.mediaItemCount,
+                                    queuePosition = player.currentMediaItemIndex,
+                                    bluetoothLyricsMode = true,
+                                    currentLyricLine = bluetoothLine
+                                )
                             }
                         }
                         SessionResult(SessionResult.RESULT_SUCCESS)
@@ -4057,16 +4587,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
                     REPEAT_MODE_OFF -> {
                         serviceController.repeatMode = Player.REPEAT_MODE_OFF
+                        if (appSettings.repeatModePersistence.value) appSettings.setSavedRepeatMode(Player.REPEAT_MODE_OFF)
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     }
 
                     REPEAT_MODE_ONE -> {
                         serviceController.repeatMode = Player.REPEAT_MODE_ONE
+                        if (appSettings.repeatModePersistence.value) appSettings.setSavedRepeatMode(Player.REPEAT_MODE_ONE)
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     }
 
                     REPEAT_MODE_ALL -> {
                         serviceController.repeatMode = Player.REPEAT_MODE_ALL
+                        if (appSettings.repeatModePersistence.value) appSettings.setSavedRepeatMode(Player.REPEAT_MODE_ALL)
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     }
 
@@ -4125,9 +4658,20 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     Log.d(TAG, "Search request: ${mediaItem.requestMetadata.searchQuery}")
                     mediaItem
                 } else if (mediaItem.mediaId.isNotEmpty()) {
-                    // Check if this is an external URI that we've cached
+                    // Check if this is an external URI that we've cached, preserving any
+                    // service queue/restoration protocol extras attached by the caller.
                     val cachedItem = externalUriCache[mediaItem.mediaId]
-                    cachedItem ?: mediaItem
+                    val incomingExtras = mediaItem.mediaMetadata.extras
+                    if (cachedItem != null && incomingExtras != null && !incomingExtras.isEmpty) {
+                        val merged = Bundle(cachedItem.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                            putAll(incomingExtras)
+                        }
+                        cachedItem.buildUpon()
+                            .setMediaMetadata(cachedItem.mediaMetadata.buildUpon().setExtras(merged).build())
+                            .build()
+                    } else {
+                        cachedItem ?: mediaItem
+                    }
                 } else {
                     mediaItem
                 }
@@ -4283,7 +4827,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         if (count <= 1 || idx == androidx.media3.common.C.INDEX_UNSET) return
         isMutatingBtVirtualQueue = true
         try {
-            btVirtualOriginalQueue = List(count) { player.getMediaItemAt(it) }
+            btVirtualOriginalQueue = List(count) { canonicalizeMediaItem(player.getMediaItemAt(it)) }
             btVirtualOriginalRepeatMode = player.repeatMode
             btVirtualOriginalShuffleMode = player.shuffleModeEnabled
             btVirtualCurrentOriginalIndex = idx
@@ -4301,7 +4845,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         timeline.getPreviousWindowIndex(cursor, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
                     }
                     if (adjacent == androidx.media3.common.C.INDEX_UNSET || !visited.add(adjacent)) break
-                    result += BtVirtualQueueItem(player.getMediaItemAt(adjacent), adjacent)
+                    result += BtVirtualQueueItem(canonicalizeMediaItem(player.getMediaItemAt(adjacent)), adjacent)
                     cursor = adjacent
                 }
                 return result
@@ -4336,14 +4880,29 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
     }
 
-    private fun btVirtualAdvance(): Boolean {
+    private fun btVirtualAdvance(bypassDebounce: Boolean = false): Boolean {
         if (!::player.isInitialized || !btVirtualQueueActive()) return false
         val now = SystemClock.elapsedRealtime()
-        if (now - lastBtVirtualQueueMoveMs < BT_VIRTUAL_QUEUE_MOVE_DEBOUNCE_MS) {
+        if (!bypassDebounce && now - lastBtVirtualQueueMoveMs < BT_VIRTUAL_QUEUE_MOVE_DEBOUNCE_MS) {
             Log.d(TAG, "Legacy car mode: ignored duplicate next command")
             return true
         }
         if (btVirtualUpcoming.isEmpty() && btVirtualOriginalRepeatMode == Player.REPEAT_MODE_ALL) {
+            if (btVirtualHistory.isEmpty()) {
+                val current = player.currentMediaItem ?: return false
+                lastBtVirtualQueueMoveMs = now
+                isMutatingBtVirtualQueue = true
+                try {
+                    val playWhenReady = player.playWhenReady
+                    player.seekTo(0)
+                    player.prepare()
+                    player.playWhenReady = playWhenReady
+                    Log.d(TAG, "Legacy car mode: repeated single-item queue under REPEAT_MODE_ALL (${current.mediaId})")
+                } finally {
+                    isMutatingBtVirtualQueue = false
+                }
+                return true
+            }
             btVirtualUpcoming.addAll(btVirtualHistory)
             btVirtualHistory.clear()
         }
@@ -4351,12 +4910,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         lastBtVirtualQueueMoveMs = now
         val next = btVirtualUpcoming.removeAt(0)
         player.currentMediaItem?.let {
-            btVirtualHistory.add(BtVirtualQueueItem(it, btVirtualCurrentOriginalIndex))
+            btVirtualHistory.add(BtVirtualQueueItem(canonicalizeMediaItem(it), btVirtualCurrentOriginalIndex))
         }
         isMutatingBtVirtualQueue = true
         try {
             val playWhenReady = player.playWhenReady
-            player.setMediaItem(withVirtualQueuePosition(next.mediaItem, btVirtualHistory.size))
+            player.setMediaItem(withVirtualQueuePosition(canonicalizeMediaItem(next.mediaItem), btVirtualHistory.size))
             btVirtualCurrentOriginalIndex = next.originalIndex
             player.repeatMode = Player.REPEAT_MODE_OFF
             player.prepare()
@@ -4383,7 +4942,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
             return
         }
-        btVirtualAdvance()
+        btVirtualAdvance(bypassDebounce = true)
     }
 
     private fun btVirtualPrevious(): Boolean {
@@ -4393,7 +4952,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             Log.d(TAG, "Legacy car mode: ignored duplicate previous command")
             return true
         }
-        val current = player.currentMediaItem?.let { BtVirtualQueueItem(it, btVirtualCurrentOriginalIndex) }
+        val current = player.currentMediaItem?.let { BtVirtualQueueItem(canonicalizeMediaItem(it), btVirtualCurrentOriginalIndex) }
             ?: return false
         val plan = planLegacyPrevious(btVirtualHistory.toList(), current, btVirtualUpcoming.toList(),
             btVirtualOriginalRepeatMode == Player.REPEAT_MODE_ALL) ?: return false
@@ -4406,7 +4965,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         isMutatingBtVirtualQueue = true
         try {
             val playWhenReady = player.playWhenReady
-            player.setMediaItem(withVirtualQueuePosition(prev.mediaItem, btVirtualHistory.size))
+            player.setMediaItem(withVirtualQueuePosition(canonicalizeMediaItem(prev.mediaItem), btVirtualHistory.size))
             btVirtualCurrentOriginalIndex = prev.originalIndex
             player.repeatMode = Player.REPEAT_MODE_OFF
             player.prepare()
@@ -4473,12 +5032,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return
         }
 
-        clearLyricsState()
-        (player as? RhythmForwardingPlayer)?.clearLyricMetadata()
-        lastServiceBtLyricLine = null
-        lastServiceBtLyricSongId = null
-        lastServiceBtAppliedSongId = null
-        bluetoothMetadataRateLimiter.reset()
+        // Preserve lyrics already loaded for the exact incoming song (e.g. if playerListener
+        // already cleared the old song synchronously and the new song finished loading before
+        // this async controller callback arrived); otherwise clear stale lyrics.
+        if (currentLyricsSongId != transitionMediaId || transitionMediaId != lastHandledControllerTransitionMediaId) {
+            if (currentLyricsSongId != transitionMediaId) {
+                resetLyricsForTrackTransition()
+            } else {
+                bluetoothMetadataRateLimiter.reset()
+            }
+        }
         Log.d(TAG, "Media item transitioned: ${mediaItem?.mediaMetadata?.title}, reason=$reason")
         
         // Update custom layout when song changes to reflect correct favorite state
@@ -4530,8 +5093,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         lastHandledToken: String?
     ): Boolean {
         val mediaId = mediaItem?.mediaId ?: return false
+        if (mediaId != lastHandledMediaId) return false
         val token = mediaItem.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
-        if (token != lastHandledToken) return false
+        if (token.isNullOrBlank() || token != lastHandledToken) return false
         if (isUnchangedOccurrenceAutoTransition(reason, mediaId, token, lastHandledMediaId, lastHandledToken)) {
             return true
         }
@@ -4566,17 +5130,21 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private val serviceEnrichmentRetryDelaysMs =
         longArrayOf(3_000L, 10_000L, 30_000L, 60_000L)
 
-    private fun currentLyricsHaveUsableRomanization(): Boolean =
-        LyricsRomanizationPolicy.hasUsableCoverage(
-            original = currentLyricTexts,
-            supplemental = currentLyricRomanizations
-        )
+    private fun currentLyricsHaveUsableRomanization(songId: String? = currentLyricsSongId): Boolean =
+        !songId.isNullOrBlank() &&
+            currentLyricsSongId == songId &&
+            LyricsRomanizationPolicy.hasUsableCoverage(
+                original = currentLyricTexts,
+                supplemental = currentLyricRomanizations
+            )
 
-    private fun currentLyricsHaveUsableTranslation(): Boolean =
-        LyricsTranslationPolicy.hasUsableCoverage(
-            original = currentLyricTexts,
-            supplemental = currentLyricTranslations
-        )
+    private fun currentLyricsHaveUsableTranslation(songId: String? = currentLyricsSongId): Boolean =
+        !songId.isNullOrBlank() &&
+            currentLyricsSongId == songId &&
+            LyricsTranslationPolicy.hasUsableCoverage(
+                original = currentLyricTexts,
+                supplemental = currentLyricTranslations
+            )
 
     private fun startBluetoothLyricsLoop() {
         if (bluetoothLyricsLoopJob?.isActive == true) return
@@ -4612,18 +5180,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun ensureServiceLyricsLoaded(song: Song, initialDelayMs: Long = 1200L) {
-        val hasLyrics = currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty()
+        val hasLyrics = currentLyricsSongId == song.id &&
+            (currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
         val needsBaseLyrics = serviceLyricsLoadedSongId != song.id && !hasLyrics
         val now = SystemClock.elapsedRealtime()
         val needsRomanization =
             appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.ROMANIZATION &&
                     serviceRomanizationLoadedSongId != song.id &&
-                    !currentLyricsHaveUsableRomanization() &&
+                    !currentLyricsHaveUsableRomanization(song.id) &&
                     now >= serviceRomanizationNextRetryAtMs
         val needsTranslation =
             appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.TRANSLATION &&
                 serviceTranslationLoadedSongId != song.id &&
-                !currentLyricsHaveUsableTranslation() &&
+                !currentLyricsHaveUsableTranslation(song.id) &&
                 now >= serviceTranslationNextRetryAtMs
         if (!needsBaseLyrics && !needsRomanization && !needsTranslation) return
         if (serviceLyricsLoadJob?.isActive == true) return
@@ -4631,7 +5200,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (initialDelayMs > 0L) delay(initialDelayMs)
             if (player.currentMediaItem?.mediaId != song.id) return@launch
             try {
-                val stillHasLyrics = currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty()
+                val stillHasLyrics = currentLyricsSongId == song.id &&
+                    (currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
                 if (serviceLyricsLoadedSongId != song.id && !stillHasLyrics) {
                     val baseLyrics = serviceMusicRepository.fetchLyrics(
                         artist = song.artist,
@@ -4657,7 +5227,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 if (
                     appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.ROMANIZATION &&
                     serviceRomanizationLoadedSongId != song.id &&
-                    !currentLyricsHaveUsableRomanization() &&
+                    !currentLyricsHaveUsableRomanization(song.id) &&
                     SystemClock.elapsedRealtime() >= serviceRomanizationNextRetryAtMs
                 ) {
                     val attempt = ++serviceRomanizationAttemptCount
@@ -4701,7 +5271,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     appSettings.effectiveBluetoothLyricsProfile().textMode ==
                         BluetoothLyricsTextMode.TRANSLATION &&
                     serviceTranslationLoadedSongId != song.id &&
-                    !currentLyricsHaveUsableTranslation() &&
+                    !currentLyricsHaveUsableTranslation(song.id) &&
                     SystemClock.elapsedRealtime() >= serviceTranslationNextRetryAtMs
                 ) {
                     val attempt = ++serviceTranslationAttemptCount
@@ -4757,7 +5327,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             } catch (e: Exception) {
                 if (
                     appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.ROMANIZATION &&
-                    !currentLyricsHaveUsableRomanization()
+                    !currentLyricsHaveUsableRomanization(song.id)
                 ) {
                     val retryDelay = serviceEnrichmentRetryDelaysMs[
                         (serviceRomanizationAttemptCount - 1)
@@ -4769,7 +5339,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 if (
                     appSettings.effectiveBluetoothLyricsProfile().textMode ==
                         BluetoothLyricsTextMode.TRANSLATION &&
-                    !currentLyricsHaveUsableTranslation()
+                    !currentLyricsHaveUsableTranslation(song.id)
                 ) {
                     val retryDelay = serviceEnrichmentRetryDelaysMs[
                         (serviceTranslationAttemptCount - 1)
@@ -4801,6 +5371,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         currentLyricTimestamps = parsed.map { it.timestamp }.toLongArray()
         currentPlainLyricsLines = data.plainLyrics
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        currentLyricsSongId = song.id
         currentLyricsSource = data.source
         currentLyricIndex = -1
         if (data.hasUsableTimedRomanization()) {
@@ -4838,6 +5409,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         val song = serviceBtCanonicalSong
             ?.takeIf { it.id == observedSong.id }
             ?: observedSong.also { serviceBtCanonicalSong = it }
+        // Defensive song-ownership check: never resolve or hold lyrics from another song.
+        if (currentLyricsSongId != song.id &&
+            (currentLyricsSongId != null || currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
+        ) {
+            clearLyricsState()
+            (player as? RhythmForwardingPlayer)?.clearLyricMetadata()
+            lastServiceBtLyricLine = null
+            lastServiceBtLyricSongId = null
+            bluetoothMetadataRateLimiter.reset()
+            serviceBtCanonicalSong = song
+        }
         val enabled = appSettings.bluetoothLyricsEnabled.value
         publishCanonicalSessionIdentity(song)
         if (!enabled) {
@@ -4848,16 +5430,18 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return
         }
         ensureServiceLyricsLoaded(song)
+        val profile = appSettings.effectiveBluetoothLyricsProfile()
         val offsetMs = resolvedBluetoothLyricsOffsetMs()
         val playbackPositionMs = player.currentPosition
-        val line = resolveServiceBtLyricLine(playbackPositionMs + offsetMs)
+        val line = resolveServiceBtLyricLine(song.id, playbackPositionMs + offsetMs)
         lastServiceBtLyricSongId = song.id
         lastServiceBtLyricLine = line
         if (!bluetoothMetadataRateLimiter.shouldPublish(
                 songId = song.id,
                 line = line,
                 nowMs = SystemClock.elapsedRealtime(),
-                minimumIntervalMs = appSettings.effectiveBluetoothLyricsProfile().metadataUpdateIntervalMs.toLong()
+                minimumIntervalMs = profile.metadataUpdateIntervalMs.toLong(),
+                minChunkHoldMs = profile.minChunkHoldMs.toLong()
             )
         ) {
             return
@@ -4866,8 +5450,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             TAG,
                 "Bluetooth lyric publish: mediaId=${song.id}, positionMs=$playbackPositionMs, " +
                 "offsetMs=$offsetMs, source=$currentLyricsSource, " +
-                "mode=${appSettings.effectiveBluetoothLyricsProfile().textMode}, " +
-                "intervalMs=${appSettings.effectiveBluetoothLyricsProfile().metadataUpdateIntervalMs}, " +
+                "mode=${profile.textMode}, " +
+                "intervalMs=${profile.metadataUpdateIntervalMs}, " +
+                "minChunkHoldMs=${profile.minChunkHoldMs}, " +
                 "line=${line.orEmpty()}"
         )
         if (appSettings.broadcastStatusEnabled.value) {
@@ -4884,9 +5469,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun resolveServiceBtLyricLine(
+        songId: String,
         positionMs: Long,
         updateCurrentIndex: Boolean = true
     ): String? {
+        if (currentLyricsSongId != songId) return null
         val ts = currentLyricTimestamps
         if (ts.isEmpty() || currentLyricTexts.isEmpty()) return null
         val pos = positionMs.coerceAtLeast(0L)
@@ -4895,8 +5482,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (ts[i] <= pos) idx = i else break
         }
         if (idx < 0) return null
+        val profile = appSettings.effectiveBluetoothLyricsProfile()
         val effectiveTexts = BluetoothLyricsFormatter.selectTexts(
-            mode = appSettings.effectiveBluetoothLyricsProfile().textMode,
+            mode = profile.textMode,
             original = currentLyricTexts,
             translations = currentLyricTranslations,
             romanizations = currentLyricRomanizations
@@ -4906,9 +5494,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             timestamps = ts,
             texts = effectiveTexts,
             tuning = BluetoothLyricsFormatter.Tuning(
-                maxChunkChars = appSettings.effectiveBluetoothLyricsProfile().maxChunkChars,
-                scrollCharsPerSecond = appSettings.effectiveBluetoothLyricsProfile().scrollCharsPerSecond,
-                minChunkHoldMs = appSettings.effectiveBluetoothLyricsProfile().minChunkHoldMs
+                maxChunkChars = profile.maxChunkChars,
+                scrollCharsPerSecond = profile.scrollCharsPerSecond,
+                minChunkHoldMs = profile.minChunkHoldMs
             )
         ) ?: return null
         if (updateCurrentIndex) currentLyricIndex = resolved.sourceLineIndex
@@ -4933,7 +5521,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             // first lyric update after a cold start cannot clear its own freshly loaded lyrics.
             lastServiceBtAppliedSongId = song.id
             if (useForwardingBluetoothMetadata() && forwarding != null) {
-                forwarding.injectLyricMetadata(title, merged)
+                forwarding.injectLyricMetadata(title, merged, song.id)
             } else {
                 val updated = current.mediaMetadata.buildUpon()
                     .setTitle(title)
@@ -5577,9 +6165,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     
     private fun loadSavedAudioEffects() {
         try {
-            if (isUsbDspBypassActive()) {
-                Log.i(TAG, "USB app routing active, setting flat EQ and bypassing DSP audio effects")
-                withEqualizerSafe("bit-perfect flat EQ", Unit) { eq ->
+            if (isEffectBypassActive()) {
+                Log.i(TAG, "Effect bypass active (usbBitPerfect=${isUsbDspBypassActive()}, liteOffload=${isLiteModeOffloadEnforced()}), setting flat EQ and bypassing DSP audio effects")
+                withEqualizerSafe("effect bypass flat EQ", Unit) { eq ->
                     val numberOfBands = eq.numberOfBands.toInt()
                     for (i in 0 until numberOfBands) {
                         eq.setBandLevel(i.toShort(), 0)
@@ -5669,8 +6257,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
     
     fun setEqualizerEnabled(enabled: Boolean) {
-        if (enabled && isUsbDspBypassActive()) {
-            Log.i(TAG, "Cannot enable equalizer: Bit-Perfect mode is active")
+        if (enabled && isEffectBypassActive()) {
+            Log.i(TAG, "Cannot enable equalizer: DSP effect bypass is active")
             return
         }
 
@@ -5911,7 +6499,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (isUsbDspBypassActive()) false else enabled
+        val actualEnabled = if (isEffectBypassActive()) false else enabled
         rhythmBassBoostProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm bass boost enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {
@@ -5942,7 +6530,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (isUsbDspBypassActive()) false else enabled
+        val actualEnabled = if (isEffectBypassActive()) false else enabled
         rhythmSpatializationProcessor?.setEnabled(actualEnabled)
         virtualizerStrength = if (actualEnabled) virtualizerStrength else 0
         Log.d(TAG, "Rhythm spatialization enabled: $actualEnabled (applies to next audio buffer)")
@@ -5984,7 +6572,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (isUsbDspBypassActive()) false else enabled
+        val actualEnabled = if (isEffectBypassActive()) false else enabled
         rhythmMonoAudioProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm mono audio enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {
@@ -6032,11 +6620,25 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         Log.d(TAG, "onTaskRemoved called - stopPlaybackOnAppClose: $shouldStopPlayback")
         
         if (shouldStopPlayback) {
-            // User wants playback to stop when app is closed
-            player.apply {
-                playWhenReady = false
-                stop()
-                clearMediaItems()
+            // Persist the user's queue and pending requests before stopping so app-close
+            // never destroys remembered playback state or queued songs.
+            if (::player.isInitialized && appSettings.queuePersistenceEnabled.value &&
+                player.currentMediaItemIndex != C.INDEX_UNSET
+            ) {
+                persistServiceQueue()
+                appSettings.setSavedPlaybackPosition(player.currentPosition)
+            }
+            val prevMutating = isMutatingBtVirtualQueue
+            isMutatingBtVirtualQueue = true
+            try {
+                // User wants playback to stop when app is closed without wiping saved queue.
+                if (::player.isInitialized) {
+                    player.playWhenReady = false
+                    player.stop()
+                    player.clearMediaItems()
+                }
+            } finally {
+                isMutatingBtVirtualQueue = prevMutating
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()

@@ -394,7 +394,7 @@ fun WordByWordLyricsView(
                             textAlignment = textAlignment,
                             showTranslation = showTranslation,
                             showRomanization = showRomanization,
-                            onSeek = handleSeek,
+                            onSeek = if (tapLyricsToSeek && onSeek != null) handleSeek else null,
                             onTapLyricsView = onTapLyricsView,
                             lyricBold = lyricBoldVal,
                             noAnimation = lyricNoAnimationVal,
@@ -667,8 +667,11 @@ private fun WordByWordLyricLineItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                    onSeek?.invoke(line.lineTimestamp)
-                onTapLyricsView?.invoke()
+                if (onSeek != null) {
+                    onSeek.invoke(line.lineTimestamp)
+                } else {
+                    onTapLyricsView?.invoke()
+                }
             }
             .padding(vertical = 12.dp, horizontal = 16.dp)
             .graphicsLayer {

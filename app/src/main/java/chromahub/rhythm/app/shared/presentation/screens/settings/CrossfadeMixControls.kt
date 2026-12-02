@@ -18,7 +18,8 @@ internal fun CrossfadeMixControls(settings: AppSettings) {
     val saver by settings.batterySaverActive.collectAsState()
     val offload by settings.batterySaverEnableOffload.collectAsState()
     val route by settings.audioRoutingMode.collectAsState()
-    val enabled = crossfade && !(saver && offload) && route != "app"
+    val usbConnected by settings.connectedUsbAudioOutput.collectAsState()
+    val enabled = crossfade && !(saver && offload) && !(route == "app" && usbConnected)
     val smart by settings.smartCrossfade.collectAsState()
     val curve by settings.fadeCurve.collectAsState()
     var expanded by remember { mutableStateOf(false) }

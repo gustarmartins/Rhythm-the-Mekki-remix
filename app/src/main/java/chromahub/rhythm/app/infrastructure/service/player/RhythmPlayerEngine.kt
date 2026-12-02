@@ -328,6 +328,8 @@ class RhythmPlayerEngine(
             launch { appSettings.virtualizerEnabled.collect { updateTrackSelectionParameters() } }
             launch { appSettings.monoAudioEnabled.collect { updateTrackSelectionParameters() } }
             launch { appSettings.isAudioOffloadActive.collect { updateTrackSelectionParameters() } }
+            launch { appSettings.batterySaverActive.collect { updateTrackSelectionParameters() } }
+            launch { appSettings.batterySaverEnableOffload.collect { updateTrackSelectionParameters() } }
             launch { appSettings.systemSpatialAudio.collect { applySpatialAudioWhenStopped() } }
             launch { appSettings.playbackRate.collect { applyPlaybackRate(it) } }
             launch { appSettings.gaplessPlayback.collect { updateTrackSelectionParameters() } }
@@ -733,14 +735,40 @@ class RhythmPlayerEngine(
             ?: 0
 
         val incomingMediaId = incomingPlayer.currentMediaItem?.mediaId
-        val isSelfTransition = outgoingPlayer.currentMediaItem?.mediaId == incomingMediaId
+        val incomingEntryToken = incomingPlayer.currentMediaItem?.mediaMetadata?.extras
+            ?.getString(chromahub.rhythm.app.infrastructure.service.PlayNextCommand.ENTRY_TOKEN)
+        val outgoingEntryToken = outgoingPlayer.currentMediaItem?.mediaMetadata?.extras
+            ?.getString(chromahub.rhythm.app.infrastructure.service.PlayNextCommand.ENTRY_TOKEN)
+        val isSelfTransition = if (!incomingEntryToken.isNullOrBlank() && !outgoingEntryToken.isNullOrBlank()) {
+            incomingEntryToken == outgoingEntryToken
+        } else {
+            outgoingPlayer.currentMediaItem?.mediaId == incomingMediaId
+        }
         if (incomingPlayer.mediaItemCount <= 1 && outgoingMediaItemCount > 1) {
             val fullQueue = (0 until outgoingMediaItemCount).map { outgoingPlayer.getMediaItemAt(it) }
             val incomingQueueIndex = when {
                 isSelfTransition -> currentOutgoingIndex
-                incomingMediaId != null -> (0 until outgoingMediaItemCount)
-                    .firstOrNull { index -> outgoingPlayer.getMediaItemAt(index).mediaId == incomingMediaId }
-                    ?: currentOutgoingIndex
+                !incomingEntryToken.isNullOrBlank() -> (0 until outgoingMediaItemCount)
+                    .firstOrNull { index ->
+                        outgoingPlayer.getMediaItemAt(index).mediaMetadata.extras
+                            ?.getString(chromahub.rhythm.app.infrastructure.service.PlayNextCommand.ENTRY_TOKEN) == incomingEntryToken
+                    } ?: currentOutgoingIndex
+                incomingMediaId != null -> {
+                    val nextTimelineIndex = outgoingPlayer.currentTimeline.getNextWindowIndex(
+                        currentOutgoingIndex,
+                        outgoingPlayer.repeatMode,
+                        outgoingPlayer.shuffleModeEnabled
+                    )
+                    if (nextTimelineIndex in 0 until outgoingMediaItemCount &&
+                        outgoingPlayer.getMediaItemAt(nextTimelineIndex).mediaId == incomingMediaId
+                    ) {
+                        nextTimelineIndex
+                    } else {
+                        (0 until outgoingMediaItemCount)
+                            .firstOrNull { index -> outgoingPlayer.getMediaItemAt(index).mediaId == incomingMediaId }
+                            ?: currentOutgoingIndex
+                    }
+                }
                 else -> currentOutgoingIndex
             }
             incomingPlayer.setMediaItems(fullQueue, incomingQueueIndex, 0L)
@@ -757,11 +785,26 @@ class RhythmPlayerEngine(
 
         outgoingPlayer.removeListener(masterPlayerListener)
 
-        val incomingReplayGain = if (incomingPlayer === playerA) playerAReplayGain else playerBReplayGain
+        // Swap per-deck audio processors in lockstep with playerA/playerB so each deck
+        // always retains its own attached ReplayGain, bass, spatial, and mono processors.
+        val incomingReplayGain = playerBReplayGain
+        val outgoingReplayGain = playerAReplayGain
+        playerAReplayGain = incomingReplayGain
+        playerBReplayGain = outgoingReplayGain
+        val outgoingBass = playerABassBoost
+        playerABassBoost = playerBBassBoost
+        playerBBassBoost = outgoingBass
+        val outgoingSpatial = playerASpatialization
+        playerASpatialization = playerBSpatialization
+        playerBSpatialization = outgoingSpatial
+        val outgoingMono = playerAMono
+        playerAMono = playerBMono
+        playerBMono = outgoingMono
+
         playerA = incomingPlayer
         playerB = outgoingPlayer
         updatePlaylistPreload()
-        activeReplayGainProcessor = incomingReplayGain
+        activeReplayGainProcessor = playerAReplayGain
 
         // Sync ReplayGain formats for the incoming player
         val mediaIdToSync = playerA.currentMediaItem?.mediaId ?: incomingMediaId
@@ -797,10 +840,11 @@ class RhythmPlayerEngine(
 
         var readinessChecks = 0
         val maxReadinessChecks = if (settings.isManualSkip) 16 else 60
-        while (playerA.playbackState == Player.STATE_BUFFERING && readinessChecks < maxReadinessChecks) {
+        while (transitionRunning && playerA.playbackState == Player.STATE_BUFFERING && readinessChecks < maxReadinessChecks) {
             delay(20)
             readinessChecks++
         }
+        if (!transitionRunning) return
 
         val incomingReady = playerA.playbackState == Player.STATE_READY
         var isFading = false
@@ -882,16 +926,12 @@ class RhythmPlayerEngine(
             playerB.playbackParameters = playerA.playbackParameters
         } catch (e: Exception) {
             playerB.release()
-            val otherReplayGain = if (incomingReplayGain === playerAReplayGain) playerBReplayGain else playerAReplayGain
-            val otherBassBoost = if (incomingReplayGain === playerAReplayGain) playerBBassBoost else playerABassBoost
-            val otherSpatial = if (incomingReplayGain === playerAReplayGain) playerBSpatialization else playerASpatialization
-            val otherMono = if (incomingReplayGain === playerAReplayGain) playerBMono else playerAMono
             playerB = buildPlayer(
                 handleAudioFocus = false,
-                bassProcessor = otherBassBoost,
-                spatialProcessor = otherSpatial,
-                monoProcessor = otherMono,
-                replayGainProcessor = otherReplayGain
+                bassProcessor = playerBBassBoost,
+                spatialProcessor = playerBSpatialization,
+                monoProcessor = playerBMono,
+                replayGainProcessor = playerBReplayGain
             )
         }
     }
@@ -911,8 +951,8 @@ class RhythmPlayerEngine(
         }
         processor.setMode(mode, false)
         processor.setReduceGain(appSettings.replayGainDrc.value) // clipping prevention (drc)
-        processor.setRgGain(appSettings.replayGainPreamp.value.toInt()) // preamp in dB
-        processor.setNonRgGain(appSettings.replayGainPreampUntagged.value.toInt()) // preamp in dB when no tag is present
+        processor.setRgGain(kotlin.math.round(appSettings.replayGainPreamp.value).toInt()) // preamp in dB
+        processor.setNonRgGain(kotlin.math.round(appSettings.replayGainPreampUntagged.value).toInt()) // preamp in dB when no tag is present
     }
 
     fun applyReplayGainSettings(enabled: Boolean) {
@@ -935,19 +975,20 @@ class RhythmPlayerEngine(
         }
 
         // Software audio effects, crossfade, and variable playback rates are incompatible
-        // with hardware audio offload. If any of them is active, offload must be disabled
-        // to prevent conflicts or pitch/resampling distortions on buggy OEM DSP implementations.
-        val isCrossfadeEnabled = appSettings.crossfade.value
-        val isEqualizerEnabled = appSettings.equalizerEnabled.value
-        val isReplayGainEnabled = appSettings.replayGain.value
-        val isBassBoostEnabled = appSettings.bassBoostEnabled.value
-        val isVirtualizerEnabled = appSettings.virtualizerEnabled.value
-        val isMonoAudioEnabled = appSettings.monoAudioEnabled.value
+        // with hardware audio offload. When Lite Mode enforces offload, software effects
+        // are bypassed so offload can actually engage as promised in Settings.
+        val isOffloadEnforced = appSettings.batterySaverActive.value && appSettings.batterySaverEnableOffload.value
+        val isCrossfadeEnabled = !isOffloadEnforced && appSettings.crossfade.value
+        val isEqualizerEnabled = !isOffloadEnforced && appSettings.equalizerEnabled.value
+        val isReplayGainEnabled = !isOffloadEnforced && appSettings.replayGain.value
+        val isBassBoostEnabled = !isOffloadEnforced && appSettings.bassBoostEnabled.value
+        val isVirtualizerEnabled = !isOffloadEnforced && appSettings.virtualizerEnabled.value
+        val isMonoAudioEnabled = !isOffloadEnforced && appSettings.monoAudioEnabled.value
         val isPlaybackRateModified =
             kotlin.math.abs(appSettings.playbackSpeed.value - 1f) > 0.001f ||
             kotlin.math.abs(appSettings.playbackPitch.value - 1f) > 0.001f
 
-        val isSkipSilenceEnabled = appSettings.skipSilenceEnabled.value
+        val isSkipSilenceEnabled = !isOffloadEnforced && appSettings.skipSilenceEnabled.value
 
         val isOffloadSupported = appSettings.isAudioOffloadActive.value && jamesLibrary.selection.value.active == null &&
             (!isCrossfadeEnabled && !isEqualizerEnabled && !isReplayGainEnabled &&

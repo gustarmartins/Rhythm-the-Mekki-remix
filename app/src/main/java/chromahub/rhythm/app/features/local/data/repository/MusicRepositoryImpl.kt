@@ -4478,9 +4478,13 @@ class MusicRepository(context: Context) {
         } else {
             "$artist:$title$durationKeySuffix".lowercase()
         }
-        // Keep results from different source policies isolated.
-        val folderRevision = AppSettings.getInstance(context).lyricsFolderAccessRevision.value
-        val baseCacheKey = "$lyricsIdentityKey:source:${sourcePreference.name}:folders:$folderRevision"
+        // Keep results from different source/API/language policies isolated.
+        val settings = AppSettings.getInstance(context)
+        val folderRevision = settings.lyricsFolderAccessRevision.value
+        val apiPriorityKey = settings.lyricsApiPriority.value.name
+        val fallbackRetryKey = settings.lyricsApiFallbackRetry.value
+        val translationLangKey = settings.lyricsTranslationLanguage.value
+        val baseCacheKey = "$lyricsIdentityKey:source:${sourcePreference.name}:api:$apiPriorityKey:fb:$fallbackRetryKey:lang:$translationLangKey:folders:$folderRevision"
         val requirementsSuffix = buildString {
             if (requireRomanization) append(":romanized")
             if (requireTranslation) append(":translated")
@@ -4986,10 +4990,11 @@ class MusicRepository(context: Context) {
             return fetchLyrically()
         }
 
-        val providers = when {
-            !isPrioritySet || apiPriority == LyricsApiPriority.BETTERLYRICS_FIRST ->
-                listOf(fetchBetterLyrics, fetchLyrically, fetchLrcLib)
-            apiPriority == LyricsApiPriority.LYRICALLY_FIRST ->
+        val providers = when (apiPriority) {
+            LyricsApiPriority.BETTERLYRICS_FIRST ->
+                if (fallbackRetry) listOf(fetchBetterLyrics, fetchLyrically, fetchLrcLib)
+                else listOf(fetchBetterLyrics)
+            LyricsApiPriority.LYRICALLY_FIRST ->
                 if (fallbackRetry) listOf(fetchLyrically, fetchBetterLyrics, fetchLrcLib)
                 else listOf(fetchLyrically)
             else ->

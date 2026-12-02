@@ -525,18 +525,30 @@ fun ExternalPlaybackBottomSheet(
                             Spacer(modifier = Modifier.height(4.dp))
                             
                             // Time Row with better design
+                            val extContext = androidx.compose.ui.platform.LocalContext.current
+                            val extAppSettings = remember(extContext) {
+                                chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(extContext)
+                            }
+                            val extUseHours by extAppSettings.useHoursInTimeFormat.collectAsState()
+                            val extShowRemaining by extAppSettings.showRemainingTime.collectAsState()
+                            val currentPosMs = (song.duration * displayedProgress).toLong()
+                            val rightTime = if (extShowRemaining) {
+                                "-${formatTime((song.duration - currentPosMs).coerceAtLeast(0L), extUseHours)}"
+                            } else {
+                                formatTime(song.duration, extUseHours)
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = formatTime((song.duration * displayedProgress).toLong()),
+                                    text = formatTime(currentPosMs, extUseHours),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = formatTime(song.duration),
+                                    text = rightTime,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -689,9 +701,14 @@ fun ExternalPlaybackBottomSheet(
     }}
 }
 
-private fun formatTime(milliseconds: Long): String {
-    val totalSeconds = milliseconds / 1000
-    val minutes = totalSeconds / 60
+private fun formatTime(milliseconds: Long, useHours: Boolean = false): String {
+    val totalSeconds = (milliseconds / 1000).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-    return String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+    return if (useHours && hours > 0) {
+        String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.ROOT, "%02d:%02d", totalSeconds / 60, seconds)
+    }
 }

@@ -158,13 +158,20 @@ fun SyncedLyricsView(
     subtitleColor: Color? = null
 ) {
     val context = LocalContext.current
+    val appSettings = remember(context) { AppSettings.getInstance(context) }
+    val lyricBoldVal by appSettings.lyricBold.collectAsState()
+    val lyricNoAnimationVal by appSettings.lyricNoAnimation.collectAsState()
+    val tapLyricsToSeek by appSettings.tapLyricsToSeek.collectAsState()
+    val trimLyrics by appSettings.trimLyrics.collectAsState()
+
     // TODO: Apply syncOffset to all timestamp comparisons for manual sync adjustment
     val adjustedPlaybackTime = currentPlaybackTime + syncOffset
     
     val parsedLyrics by produceState(
         initialValue = parsedLyricsInput ?: emptyList(),
         key1 = lyrics,
-        key2 = parsedLyricsInput
+        key2 = parsedLyricsInput,
+        key3 = trimLyrics
     ) {
         value = parsedLyricsInput ?: emptyList()
         value = if (parsedLyricsInput != null) {
@@ -175,11 +182,6 @@ fun SyncedLyricsView(
             }
         }
     }
-
-    val appSettings = remember(context) { AppSettings.getInstance(context) }
-    val lyricBoldVal by appSettings.lyricBold.collectAsState()
-    val lyricNoAnimationVal by appSettings.lyricNoAnimation.collectAsState()
-    val tapLyricsToSeek by appSettings.tapLyricsToSeek.collectAsState()
 
     // Track previous line for smooth transitions
     val previousLineIndex = remember { mutableIntStateOf(-1) }
@@ -332,7 +334,7 @@ fun SyncedLyricsView(
                             currentLineIndex = currentLineIndex,
                             currentPlaybackTime = adjustedPlaybackTime,
                             parsedLyrics = parsedLyrics,
-                            onSeek = handleSeek,
+                            onSeek = if (tapLyricsToSeek && onSeek != null) handleSeek else null,
                             showTranslation = showTranslation,
                             showRomanization = showRomanization,
                             textSizeMultiplier = textSizeMultiplier,
@@ -554,8 +556,11 @@ private fun SyncedLyricItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                    onSeek?.invoke(line.timestamp)
-                onTapLyricsView?.invoke()
+                if (onSeek != null) {
+                    onSeek.invoke(line.timestamp)
+                } else {
+                    onTapLyricsView?.invoke()
+                }
             }
             .padding(vertical = 14.dp, horizontal = 20.dp)
             .graphicsLayer {

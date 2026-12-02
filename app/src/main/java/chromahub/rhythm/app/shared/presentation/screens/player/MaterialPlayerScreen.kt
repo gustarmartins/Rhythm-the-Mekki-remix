@@ -2390,12 +2390,13 @@ fun MaterialPlayerScreen(
                                                 else -> {
                                                     // Check for word-by-word lyrics first (highest quality)
                                                     val translationAutoWord by appSettings.translationAutoWord.collectAsState()
-                                                    val wordByWordLyrics = remember(lyrics, translationAutoWord) {
+                                                    val trimLyrics by appSettings.trimLyrics.collectAsState()
+                                                    val wordByWordLyrics = remember(lyrics, translationAutoWord, trimLyrics) {
                                                         lyrics.getWordByWordLyricsOrNull() ?: run {
                                                             if (translationAutoWord && lyrics.syncedLyrics != null) {
                                                                 try {
                                                                     val options = LrcUtils.LrcParserOptions(
-                                                                        trim = true, multiLine = true, errorText = null, autoWordSync = true
+                                                                        trim = trimLyrics, multiLine = true, errorText = null, autoWordSync = true
                                                                     )
                                                                     val parsed = LrcUtils.parseLyrics(
                                                                         lyrics.syncedLyrics, audioMimeType = null,
@@ -2450,7 +2451,8 @@ fun MaterialPlayerScreen(
                                                         val parsedLyrics by produceState<List<chromahub.rhythm.app.util.LyricLine>?>(
                                                             initialValue = if (likelySyncedLyrics) null else emptyList(),
                                                             key1 = lyricsText,
-                                                            key2 = likelySyncedLyrics
+                                                            key2 = likelySyncedLyrics,
+                                                            key3 = trimLyrics
                                                         ) {
                                                             value = if (likelySyncedLyrics) null else emptyList()
                                                             value = if (!likelySyncedLyrics) {

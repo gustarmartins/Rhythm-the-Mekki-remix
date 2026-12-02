@@ -96,6 +96,12 @@ class QueueEntryActionTest {
         assertEquals(listOf("context"), result.pending)
     }
 
+    @Test fun draggingContextSongAheadOfManualRequestsPreservesAllManualReservations() {
+        val result = edit("tail", QueueEntryCommand.MOVE, listOf("duplicate-first", "context"), "duplicate-first")
+        assertEquals(listOf("played", "current", "tail", "duplicate-first", "context", "duplicate-second"), result.order)
+        assertEquals(listOf("tail", "duplicate-first", "context"), result.pending)
+    }
+
     @Test fun goingBackDoesNotResurrectConsumedManualRequests() {
         val forward = edit("duplicate-second", QueueEntryCommand.PLAY, listOf("duplicate-first", "duplicate-second", "tail"))
         val back = planQueueEntryEdit(forward.order, forward.currentIndex, forward.pending, "played", QueueEntryCommand.PLAY)

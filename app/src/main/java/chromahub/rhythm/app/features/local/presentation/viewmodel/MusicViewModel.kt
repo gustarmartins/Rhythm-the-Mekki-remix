@@ -1138,6 +1138,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val songs: List<Song>,
         val startIndex: Int,
         val sourceLabel: String? = null,
+        val listPlayback: Boolean = true,
+        val enableShuffle: Boolean? = null,
         val timestamp: Long = System.currentTimeMillis()
     )
     private val _queueListActionRequest = MutableStateFlow<QueueListActionRequest?>(null)
@@ -1161,6 +1163,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Handle queue action choice from dialog
     fun handleQueueActionChoice(song: Song, clearQueue: Boolean) {
         _queueActionRequest.value = null
+        resetLyricsStateForSongChange()
         if (clearQueue) {
             val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
             // Replace queue with contextual queue or single song
@@ -1173,7 +1176,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         enableShuffle = keepShuffle,
                         startIndex = 0,
                         pinStartIndex = keepShuffle,
-                        respectQueueRule = false
+                        respectQueueRule = false,
+                        contextAutoAddedFromIndex = 1
                     )
                     return
                 }
@@ -1186,45 +1190,62 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 respectQueueRule = false
             )
         } else {
+            val controller = mediaController ?: return
+            if (controller.mediaItemCount <= 0) {
+                val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
+                playQueue(
+                    listOf(song),
+                    enableShuffle = keepShuffle,
+                    startIndex = 0,
+                    pinStartIndex = keepShuffle,
+                    respectQueueRule = false
+                )
+                return
+            }
+            val legacyVirtualActive = isBluetoothLyricsLegacyCarModeActive() ||
+                controller.currentMediaItem?.mediaMetadata?.extras?.containsKey(PlayNextCommand.CURRENT_INDEX) == true
+            if (legacyVirtualActive) {
+                insertAndPlayImmediatelyInServiceQueue(song)
+                return
+            }
             // Add to existing queue and play it
             val currentQueueSongs = _currentQueue.value.songs.toMutableList()
-            mediaController?.let { controller ->
-                val controllerCurrentIndex = controller.currentMediaItemIndex
-                val insertIndex = if (
-                    controller.mediaItemCount <= 0 ||
-                    controllerCurrentIndex == C.INDEX_UNSET
-                ) {
-                    0
-                } else {
-                    (controllerCurrentIndex + 1).coerceAtMost(controller.mediaItemCount)
-                }
-
-                currentQueueSongs.add(insertIndex, song)
-
-                val mediaItem = song.toMediaItem()
-                controller.addMediaItem(insertIndex, mediaItem)
-
-                if (controller.shuffleModeEnabled) {
-                    viewModelScope.launch {
-                        delay(50)
-                        syncQueueWithMediaController()
-                    }
-                } else {
-                    _currentQueue.value = Queue(currentQueueSongs, insertIndex)
-                }
-
-                controller.seekToDefaultPosition(insertIndex)
-                controller.prepare()
-                if (!canStartPlayback("handleQueueActionChoice")) return@let
-                controller.play()
-
-                _currentSong.value = song
-                _isPlaying.value = true
-                _isFavorite.value = _favoriteSongs.value.contains(song.id)
-                startProgressUpdates()
-
-                Log.d(TAG, "Added song to queue at position $insertIndex and started playing")
+            val controllerCurrentIndex = controller.currentMediaItemIndex
+            val insertIndex = if (
+                controller.mediaItemCount <= 0 ||
+                controllerCurrentIndex == C.INDEX_UNSET
+            ) {
+                0
+            } else {
+                (controllerCurrentIndex + 1).coerceAtMost(controller.mediaItemCount)
             }
+
+            currentQueueSongs.add(insertIndex, song)
+
+            val mediaItem = song.toMediaItem()
+            controller.addMediaItem(insertIndex, mediaItem)
+
+            if (controller.shuffleModeEnabled) {
+                viewModelScope.launch {
+                    delay(50)
+                    syncQueueWithMediaController()
+                }
+            } else {
+                _currentQueue.value = Queue(currentQueueSongs, insertIndex)
+            }
+
+            controller.seekToDefaultPosition(insertIndex)
+            controller.prepare()
+            if (!canStartPlayback("handleQueueActionChoice")) return
+            controller.play()
+
+            _currentSong.value = song
+            _isPlaying.value = true
+            _isFavorite.value = _favoriteSongs.value.contains(song.id)
+            fetchLyricsForCurrentSong()
+            startProgressUpdates()
+
+            Log.d(TAG, "Added song to queue at position $insertIndex and started playing")
         }
     }
 
@@ -1234,7 +1255,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         applyListQueueAction(
             songs = request.songs,
             startIndex = request.startIndex,
-            action = action
+            action = action,
+            sourceLabel = request.sourceLabel,
+            listPlayback = request.listPlayback,
+            enableShuffle = request.enableShuffle
         )
     }
 
@@ -1319,10 +1343,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            var previous = appSettings.lyricsFolderAccessRevision.value
-            appSettings.lyricsFolderAccessRevision.collect { revision ->
-                if (revision == previous) return@collect
-                previous = revision
+            var previous = listOf<Any?>(
+                appSettings.lyricsFolderAccessRevision.value,
+                appSettings.lyricsApiPriority.value,
+                appSettings.lyricsApiFallbackRetry.value,
+                appSettings.lyricsTranslationLanguage.value
+            )
+            combine(
+                appSettings.lyricsFolderAccessRevision,
+                appSettings.lyricsApiPriority,
+                appSettings.lyricsApiFallbackRetry,
+                appSettings.lyricsTranslationLanguage
+            ) { revision, apiPriority, fallbackRetry, translationLang ->
+                listOf<Any?>(revision, apiPriority, fallbackRetry, translationLang)
+            }.collect { current ->
+                if (current == previous) return@collect
+                previous = current
                 resetBluetoothLyricsBroadcastState(clearLastBroadcast = true)
                 if (currentSong.value != null && showLyrics.value) fetchLyricsForCurrentSong(forceRefresh = true)
             }
@@ -4488,8 +4524,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     progressUpdateJob?.cancel()
                     Log.d(TAG, "Playback completed")
 
-                    // If repeat mode is off and we're at the end of the queue, stop playback
+                    // Never race with service-owned queue advancement (1-item Legacy Car Mode
+                    // or device-library continuation); only pause when the queue truly ended.
+                    val hasVirtualQueueMarker = controller.currentMediaItem?.mediaMetadata?.extras
+                        ?.containsKey(PlayNextCommand.CURRENT_INDEX) == true
+                    val serviceOwnsAdvancement =
+                        isBluetoothLyricsLegacyCarModeActive() ||
+                            hasVirtualQueueMarker ||
+                            appSettings.continueWithDeviceLibrary.value ||
+                            controller.hasNextMediaItem()
                     if (controller.repeatMode == Player.REPEAT_MODE_OFF &&
+                        !serviceOwnsAdvancement &&
                         controller.currentMediaItemIndex == controller.mediaItemCount - 1) {
                         controller.pause()
                         _isPlaying.value = false
@@ -4541,10 +4586,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
                 mediaItem?.mediaId != null &&
-                mediaItem.mediaId == _currentSong.value?.id
+                mediaItem.mediaId == _currentSong.value?.id &&
+                (currentLoadedLyricsSongId == mediaItem.mediaId || currentFetchingSongId == mediaItem.mediaId)
             ) {
-                Log.d(TAG, "Ignoring playlist change transition for same song: ${mediaItem.mediaId}")
+                Log.d(TAG, "Ignoring playlist change transition for already-loaded song: ${mediaItem.mediaId}")
                 return
+            }
+
+            if (mediaItem?.mediaId != _currentSong.value?.id ||
+                (currentLoadedLyricsSongId != null && currentLoadedLyricsSongId != mediaItem?.mediaId)
+            ) {
+                resetLyricsStateForSongChange()
             }
 
             // Finalize stats for the previous song before switching
@@ -4725,10 +4777,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun maybeBroadcastBluetoothLyricsLine(controller: MediaController) {
         val song = _currentSong.value ?: return
+        // Never send lyrics belonging to a previous song tagged with the new song's ID.
+        if (currentLoadedLyricsSongId != song.id) return
         val currentLyricsVal = _currentLyrics.value
 
-        // Track raw lyrics key (synced or plain) to send updates to service
+        // Track raw lyrics key (song ID + synced/plain + source) to send updates to service
         val lyricsDataKey = listOf(
+            song.id,
             currentLyricsVal?.syncedLyrics ?: currentLyricsVal?.plainLyrics.orEmpty(),
             currentLyricsVal?.source.orEmpty()
         ).joinToString("\u0000")
@@ -4926,13 +4981,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val effectivePosition = (currentPositionMs + syncOffsetMs).coerceAtLeast(0L)
+        val activeMode = appSettings.effectiveBluetoothLyricsProfile().textMode
         return cachedParsedSyncedLyrics
             .lastOrNull { it.timestamp <= effectivePosition }
             ?.let { line ->
-                when (appSettings.bluetoothLyricsTextMode.value) {
+                when (activeMode) {
                     BluetoothLyricsTextMode.ORIGINAL -> line.text
                     BluetoothLyricsTextMode.TRANSLATION ->
-                        line.translation?.takeIf { it.isNotBlank() } ?: line.text
+                        chromahub.rhythm.app.util.LyricsTranslationPolicy.selectLine(line.text, line.translation)
+                            ?: LyricsRomanizationPolicy.selectLine(line.text, line.romanization)
 
                     BluetoothLyricsTextMode.ROMANIZATION ->
                         LyricsRomanizationPolicy.selectLine(line.text, line.romanization)
@@ -4940,6 +4997,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun resetLyricsStateForSongChange() {
+        lyricsFetchGeneration++
+        lyricsFetchJob?.cancel()
+        currentFetchingSongId = null
+        currentLoadedLyricsSongId = null
+        _currentLyrics.value = null
+        resetBluetoothLyricsBroadcastState(clearLastBroadcast = true)
     }
 
     private fun resetBluetoothLyricsBroadcastState(clearLastBroadcast: Boolean = false) {
@@ -5292,6 +5358,73 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             !appSettings.shouldResumeOnSongSelection(controller.isPlaying, controller.playWhenReady)
     }
 
+    fun isResumeSelectionFromPlayNext(): Boolean {
+        val controller = mediaController ?: return false
+        return appSettings.listQueueActionBehavior.value == "play_next" &&
+            controller.currentMediaItem != null && controller.playbackState != Player.STATE_ENDED &&
+            appSettings.shouldResumeOnSongSelection(controller.isPlaying, controller.playWhenReady)
+    }
+
+    /** Inserts [song] into the service-owned queue and jumps to it cleanly even in Legacy Car Mode. */
+    private fun insertAndPlayImmediatelyInServiceQueue(song: Song) {
+        viewModelScope.launch {
+            playNextRequests.withLock {
+                val controller = mediaController ?: return@withLock
+                if (!canStartPlayback("insertAndPlayImmediatelyInServiceQueue")) return@withLock
+                try {
+                    val bundle = withContext(Dispatchers.Default) {
+                        song.toMediaItem().toBundleIncludeLocalConfiguration()
+                    }
+                    val args = Bundle().apply {
+                        putBoolean(PlayNextCommand.LIST_PLAYBACK, false)
+                        putParcelableArrayList(PlayNextCommand.ITEMS, arrayListOf(bundle))
+                    }
+                    val enqueueResult = suspendCancellableCoroutine<SessionResult> { continuation ->
+                        val future = controller.sendCustomCommand(SessionCommand(PlayNextCommand.ACTION, Bundle.EMPTY), args)
+                        future.addListener({
+                            if (continuation.isActive) {
+                                try { continuation.resume(future.get()) }
+                                catch (_: Exception) { continuation.resume(SessionResult(androidx.media3.session.SessionError.ERROR_UNKNOWN)) }
+                            }
+                        }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+                    }
+                    check(enqueueResult.resultCode == SessionResult.RESULT_SUCCESS)
+                    val insertedDisplayIndex = enqueueResult.extras.getInt(PlayNextCommand.INSERTION_INDEX, -1)
+                    syncServiceOwnedQueue(controller)
+                    val insertedToken = _currentQueue.value.entryTokens.getOrNull(insertedDisplayIndex)
+                        ?: _currentQueue.value.entryTokens.indices.lastOrNull { _currentQueue.value.songs.getOrNull(it)?.id == song.id }
+                            ?.let { _currentQueue.value.entryTokens[it] }
+                    if (!insertedToken.isNullOrBlank()) {
+                        val playArgs = Bundle().apply {
+                            putString(PlayNextCommand.ENTRY_TOKEN, insertedToken)
+                            putString(QueueEntryCommand.OPERATION, QueueEntryCommand.PLAY)
+                        }
+                        suspendCancellableCoroutine<SessionResult> { continuation ->
+                            val future = controller.sendCustomCommand(SessionCommand(QueueEntryCommand.ACTION, Bundle.EMPTY), playArgs)
+                            future.addListener({
+                                if (continuation.isActive) {
+                                    try { continuation.resume(future.get()) }
+                                    catch (_: Exception) { continuation.resume(SessionResult(androidx.media3.session.SessionError.ERROR_UNKNOWN)) }
+                                }
+                            }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+                        }
+                        syncServiceOwnedQueue(controller)
+                    }
+                    _currentSong.value = song
+                    _isPlaying.value = true
+                    _isFavorite.value = _favoriteSongs.value.contains(song.id)
+                    fetchLyricsForCurrentSong()
+                    startProgressUpdates()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed service-queue immediate insert+play for ${song.title}", e)
+                    playQueue(listOf(song), enableShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value, respectQueueRule = false)
+                }
+            }
+        }
+    }
+
     fun enqueueSelectionIfRequested(songs: List<Song>, listPlayback: Boolean = false): Boolean {
         if (songs.isEmpty() || !queuesNewSelections()) return false
         playNextResolving(listPlayback) { songs }
@@ -5300,6 +5433,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playSong(song: Song) {
         if (enqueueSelectionIfRequested(listOf(song))) return
+        val resumedFromPlayNext = isResumeSelectionFromPlayNext()
         Log.d(TAG, "Playing song: ${song.title}")
 
         if (!canStartPlayback("playSong")) {
@@ -5310,9 +5444,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Clear current lyrics to prevent showing stale lyrics from previous song
-        _currentLyrics.value = null
-        currentFetchingSongId = null
+        // Clear current lyrics & cancel any in-flight fetch to prevent showing stale lyrics from previous song
+        resetLyricsStateForSongChange()
 
         updateRecentlyPlayed(song)
         updateListeningStats(song)
@@ -5327,9 +5460,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val songIndexInQueue = currentQueueSongs.indexOfFirst { it.id == song.id }
 
         mediaController?.let { controller ->
-            if (shouldClearQueue) {
+            if (shouldClearQueue && songIndexInQueue == -1) {
                 val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
-                // Clear queue setting enabled - start fresh
+                // Clear queue setting enabled - start fresh for a song not already in the queue,
+                // while preserving any unplayed user-queued Play Next requests on inactivity resume.
                 if (shouldAutoAddToQueue) {
                     val contextualQueue = createContextualQueue(song)
                     if (contextualQueue.size > 1) {
@@ -5338,7 +5472,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             contextualQueue,
                             enableShuffle = keepShuffle,
                             startIndex = 0,
-                            pinStartIndex = keepShuffle
+                            pinStartIndex = keepShuffle,
+                            respectQueueRule = false,
+                            preservePending = resumedFromPlayNext,
+                            contextAutoAddedFromIndex = 1
                         )
                         return
                     }
@@ -5349,7 +5486,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     listOf(song),
                     enableShuffle = keepShuffle,
                     startIndex = 0,
-                    pinStartIndex = keepShuffle
+                    pinStartIndex = keepShuffle,
+                    respectQueueRule = false,
+                    preservePending = resumedFromPlayNext
                 )
                 return
             }
@@ -5370,7 +5509,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (songIndexInQueue != -1) {
-                // Song is already in the queue, just play it
+                // Song is already in the queue, just play its service-owned occurrence
+                val existingToken = _currentQueue.value.entryTokens.getOrNull(songIndexInQueue)
+                if (!existingToken.isNullOrBlank()) {
+                    editQueueEntry(existingToken, QueueEntryCommand.PLAY)
+                    _currentSong.value = song
+                    _isPlaying.value = true
+                    _isFavorite.value = _favoriteSongs.value.contains(song.id)
+                    fetchLyricsForCurrentSong()
+                    startProgressUpdates()
+                    return
+                }
                 val targetControllerIndex = resolveControllerIndexForQueueSelection(song, songIndexInQueue)
                     ?: songIndexInQueue.coerceIn(0, (controller.mediaItemCount - 1).coerceAtLeast(0))
 
@@ -5381,47 +5530,36 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     "Playing existing song in queue at queueIndex=$songIndexInQueue mappedControllerIndex=$targetControllerIndex"
                 )
             } else {
-                // Song is not in the queue
+                // Song is not in the queue (and queue is empty)
+                val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
                 if (shouldAutoAddToQueue) {
                     // Create a contextual queue
                     val contextualQueue = createContextualQueue(song)
                     if (contextualQueue.size > 1) {
                         // If we have a contextual queue, play that instead
                         Log.d(TAG, "Creating contextual queue with ${contextualQueue.size} songs (autoAddToQueue=true)")
-                        playQueue(contextualQueue)
+                        playQueue(
+                            contextualQueue,
+                            enableShuffle = keepShuffle,
+                            startIndex = 0,
+                            pinStartIndex = keepShuffle,
+                            respectQueueRule = false,
+                            preservePending = resumedFromPlayNext,
+                            contextAutoAddedFromIndex = 1
+                        )
                         return
                     }
                 }
 
-                // Fallback: add single song to current queue
-                val controllerCurrentIndex = controller.currentMediaItemIndex
-                val insertIndex = if (
-                    controller.mediaItemCount <= 0 ||
-                    controllerCurrentIndex == C.INDEX_UNSET
-                ) {
-                    0
-                } else {
-                    (controllerCurrentIndex + 1).coerceAtMost(controller.mediaItemCount)
-                }
-                currentQueueSongs.add(insertIndex, song)
-
-                val mediaItem = song.toMediaItem()
-                controller.addMediaItem(insertIndex, mediaItem)
-
-                if (controller.shuffleModeEnabled) {
-                    viewModelScope.launch {
-                        delay(50)
-                        syncQueueWithMediaController()
-                    }
-                } else {
-                    _currentQueue.value = Queue(currentQueueSongs, insertIndex)
-                }
-
-                controller.seekToDefaultPosition(insertIndex)
-                Log.d(
-                    TAG,
-                    "Added single song to queue at controllerInsertIndex=$insertIndex (autoAddToQueue=$shouldAutoAddToQueue, queue size: ${currentQueueSongs.size})"
+                playQueue(
+                    listOf(song),
+                    enableShuffle = keepShuffle,
+                    startIndex = 0,
+                    pinStartIndex = keepShuffle,
+                    respectQueueRule = false,
+                    preservePending = resumedFromPlayNext
                 )
+                return
             }
 
             controller.prepare()
@@ -5431,6 +5569,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _currentSong.value = song
             _isPlaying.value = true
             _isFavorite.value = _favoriteSongs.value.contains(song.id)
+            fetchLyricsForCurrentSong()
             startProgressUpdates()
 
             // Verify queue state after operation
@@ -5472,14 +5611,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistContextualQueueIfRequested(queue: List<Song>): List<Song> {
-        if (appSettings.contextQueuePersistence.value == "PERSISTENT") {
-            try {
-                appSettings.setSavedQueue(queue.map { it.id })
-                appSettings.setSavedQueueIndex(0)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to persist contextual queue: ${e.message}")
-            }
-        }
+        // Queue persistence (including EPHEMERAL vs PERSISTENT contextual tails) is owned by
+        // MediaPlaybackService.persistServiceQueue() so saved_playback_queue_occurrences stays coherent.
         return queue
     }
 
@@ -5513,15 +5646,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }.mapTo(HashSet()) { it.id }
         val byId = library.associateBy { it.id }
         val cyclePlayed = appSettings.libraryCyclePlayedIds.value
-        // An explicit fresh selection can begin another fully heard cycle even when
-        // endless continuation is disabled. Unplayed context items never exhaust it.
-        val exhausted = library.isNotEmpty() && library.all { it.id in cyclePlayed }
+        val effectivePlayed = cyclePlayed + _recentlyPlayed.value.map { it.id }
+        // Check exhaustion against the exact played set passed to planLibraryContinuation so
+        // cyclePlayed + recentlyPlayed can never starve continuation when neither alone covers it.
+        val exhausted = library.isNotEmpty() && library.all { it.id in effectivePlayed }
         val baseIds = baseSongs.mapTo(HashSet()) { it.id }
         val plan = chromahub.rhythm.app.infrastructure.service.planLibraryContinuation(
             libraryIds = library.map { it.id },
             queuedIds = baseSongs.map { it.id },
             currentId = seed.id,
-            playedIds = cyclePlayed + _recentlyPlayed.value.map { it.id },
+            playedIds = effectivePlayed,
             preferredIds = preferred,
             allowNewCycle = exhausted && library.any { it.id !in baseIds }
         )
@@ -5533,28 +5667,56 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun playListWithContinuation(
         songs: List<Song>,
         startIndex: Int = 0,
-        sourceLabel: String? = null
+        sourceLabel: String? = null,
+        explicitShuffle: Boolean? = null,
+        respectQueueRule: Boolean = true
     ) {
-        if (enqueueSelectionIfRequested(songs.drop(startIndex.coerceAtLeast(0)), listPlayback = true)) return
+        if (respectQueueRule && enqueueSelectionIfRequested(songs.drop(startIndex.coerceAtLeast(0)), listPlayback = true)) return
         if (songs.isEmpty()) {
             Log.w(TAG, "Ignoring list play request for empty song list")
             return
         }
 
         val validStartIndex = startIndex.coerceIn(0, songs.lastIndex)
-        val finalSongs = if (autoAddToQueue.value) {
-            val seed = songs[validStartIndex]
-            val tail = buildContinuationTail(songs, seed)
-            if (tail.isNotEmpty()) {
-                Log.d(TAG, "Appending ${tail.size}-song continuation tail after ${songs.size}-song list (autoAddToQueue=on, seed='${seed.title}')")
-            }
-            songs + tail
-        } else {
-            Log.d(TAG, "autoAddToQueue off — playing ${songs.size}-song list without continuation")
-            songs
+        val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
+            (mediaController?.mediaItemCount ?: 0) > 0
+        val queueRule = appSettings.listQueueActionBehavior.value
+        val resumedFromPlayNext = isResumeSelectionFromPlayNext()
+        if (respectQueueRule && hasExistingQueue && !resumedFromPlayNext && queueRule in setOf("ask", "add_to_end")) {
+            playQueueWithUserRule(
+                songs = songs,
+                startIndex = validStartIndex,
+                sourceLabel = sourceLabel,
+                listPlayback = true,
+                enableShuffle = explicitShuffle
+            )
+            return
         }
 
-        playQueue(finalSongs, enableShuffle = false, startIndex = validStartIndex, sourceLabel = sourceLabel)
+        val tail = if (autoAddToQueue.value) {
+            val seed = songs[validStartIndex]
+            buildContinuationTail(songs, seed).also {
+                if (it.isNotEmpty()) {
+                    Log.d(TAG, "Appending ${it.size}-song continuation tail after ${songs.size}-song list (autoAddToQueue=on, seed='${seed.title}')")
+                }
+            }
+        } else {
+            Log.d(TAG, "autoAddToQueue off — playing ${songs.size}-song list without continuation")
+            emptyList()
+        }
+        val finalSongs = songs + tail
+        val resolvedShuffle = explicitShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
+
+        playQueue(
+            songs = finalSongs,
+            enableShuffle = resolvedShuffle,
+            startIndex = validStartIndex,
+            sourceLabel = sourceLabel,
+            pinStartIndex = resolvedShuffle && validStartIndex > 0,
+            respectQueueRule = false,
+            preservePending = resumedFromPlayNext,
+            contextAutoAddedFromIndex = if (tail.isNotEmpty()) songs.size else null
+        )
     }
 
     private fun compareByDiscThenTrack(a: Song, b: Song): Int {
@@ -5575,17 +5737,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun playSongWithQueueOption(song: Song, replaceQueue: Boolean = false, shuffleQueue: Boolean = false) {
         if (enqueueSelectionIfRequested(listOf(song))) return
+        val resumedFromPlayNext = isResumeSelectionFromPlayNext()
         Log.d(TAG, "Playing song with queue option: ${song.title}, replaceQueue: $replaceQueue")
 
-        // Clear current lyrics to prevent showing stale lyrics from previous song
-        _currentLyrics.value = null
-        currentFetchingSongId = null
-        
         if (replaceQueue) {
+            resetLyricsStateForSongChange()
             // Replace the entire queue with this song and context
             val queueSongs = createContextualQueue(song)
             val songIndex = queueSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-            playQueue(queueSongs, enableShuffle = shuffleQueue, startIndex = songIndex)
+            playQueue(
+                queueSongs,
+                enableShuffle = shuffleQueue,
+                startIndex = songIndex,
+                respectQueueRule = false,
+                preservePending = resumedFromPlayNext,
+                contextAutoAddedFromIndex = if (queueSongs.size > 1) 1 else null
+            )
         } else {
             // Add to the current queue without interrupting current playback
             addSongToQueue(song)
@@ -5599,10 +5766,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playSongFromContext(song: Song, contextSongs: List<Song>, contextName: String? = null) {
         if (enqueueSelectionIfRequested(listOf(song))) return
         Log.d(TAG, "Playing song from context: ${song.title}, context: $contextName, contextSize: ${contextSongs.size}")
-
-        // Clear current lyrics to prevent showing stale lyrics from previous song
-        _currentLyrics.value = null
-        currentFetchingSongId = null
         
         if (contextSongs.isEmpty()) {
             // Fallback to regular playSong
@@ -5617,7 +5780,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playQueueWithUserRule(
                 songs = contextSongs,
                 startIndex = songIndex,
-                sourceLabel = contextName ?: "List"
+                sourceLabel = contextName ?: "List",
+                listPlayback = false
             )
         } else {
             // Song not found in context, add it to the front and apply list queue rule.
@@ -5625,7 +5789,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playQueueWithUserRule(
                 songs = newQueue,
                 startIndex = 0,
-                sourceLabel = contextName ?: "List"
+                sourceLabel = contextName ?: "List",
+                listPlayback = false
             )
         }
     }
@@ -5634,26 +5799,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (enqueueSelectionIfRequested(listOf(song))) return
         val contextSongs = if (searchContextSongs.isNotEmpty()) searchContextSongs else _songs.value
         val startIndex = contextSongs.indexOfFirst { it.id == song.id }
-        val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
 
         Log.d(
             TAG,
-            "Playing song from search with keepShuffle=$keepShuffle: ${song.title}, contextSize=${contextSongs.size}, startIndex=$startIndex"
+            "Playing song from search: ${song.title}, contextSize=${contextSongs.size}, startIndex=$startIndex"
         )
 
         if (startIndex >= 0) {
-            playQueue(
+            playQueueWithUserRule(
                 songs = contextSongs,
-                enableShuffle = keepShuffle,
                 startIndex = startIndex,
-                pinStartIndex = keepShuffle
+                sourceLabel = "Search",
+                listPlayback = false
             )
         } else {
-            playQueue(
+            playQueueWithUserRule(
                 songs = listOf(song),
-                enableShuffle = keepShuffle,
                 startIndex = 0,
-                pinStartIndex = keepShuffle
+                sourceLabel = "Search",
+                listPlayback = false
             )
         }
     }
@@ -5972,7 +6136,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playQueueWithUserRule(songs: List<Song>, startIndex: Int = 0, sourceLabel: String? = null) {
+    fun playQueueWithUserRule(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceLabel: String? = null,
+        listPlayback: Boolean = true,
+        enableShuffle: Boolean? = null
+    ) {
         if (songs.isEmpty()) {
             Log.w(TAG, "Ignoring queue rule request for empty song list")
             return
@@ -5981,7 +6151,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
             (mediaController?.mediaItemCount ?: 0) > 0
         val queueRule = appSettings.listQueueActionBehavior.value
-        val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
+        val resolvedShuffle = enableShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
 
         val resumeSelection = queueRule == "play_next" && mediaController?.let {
             appSettings.shouldResumeOnSongSelection(it.isPlaying, it.playWhenReady)
@@ -5989,10 +6159,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (!hasExistingQueue || queueRule == "replace" || resumeSelection) {
             playQueue(
                 songs = songs,
-                enableShuffle = keepShuffle,
+                enableShuffle = resolvedShuffle,
                 startIndex = startIndex,
-                pinStartIndex = keepShuffle,
-                respectQueueRule = false
+                sourceLabel = sourceLabel,
+                pinStartIndex = resolvedShuffle,
+                respectQueueRule = false,
+                preservePending = resumeSelection
             )
             return
         }
@@ -6001,33 +6173,62 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _queueListActionRequest.value = QueueListActionRequest(
                 songs = songs,
                 startIndex = startIndex,
-                sourceLabel = sourceLabel
+                sourceLabel = sourceLabel,
+                listPlayback = listPlayback,
+                enableShuffle = enableShuffle
             )
             return
         }
 
-        applyListQueueAction(songs = songs, startIndex = startIndex, action = queueRule)
+        applyListQueueAction(
+            songs = songs,
+            startIndex = startIndex,
+            action = queueRule,
+            sourceLabel = sourceLabel,
+            listPlayback = listPlayback,
+            enableShuffle = enableShuffle
+        )
     }
 
-    private fun applyListQueueAction(songs: List<Song>, startIndex: Int, action: String) {
-        val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
+    private fun applyListQueueAction(
+        songs: List<Song>,
+        startIndex: Int,
+        action: String,
+        sourceLabel: String? = null,
+        listPlayback: Boolean = true,
+        enableShuffle: Boolean? = null
+    ) {
+        val resolvedShuffle = enableShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
+        val validStart = startIndex.coerceIn(0, songs.lastIndex)
         when (action) {
             "replace" -> playQueue(
                 songs = songs,
-                enableShuffle = keepShuffle,
-                startIndex = startIndex,
-                pinStartIndex = keepShuffle,
+                enableShuffle = resolvedShuffle,
+                startIndex = validStart,
+                sourceLabel = sourceLabel,
+                pinStartIndex = resolvedShuffle,
                 respectQueueRule = false
             )
-            "play_next" -> playNext(songs[startIndex.coerceIn(0, songs.lastIndex)])
-            "add_to_end" -> insertQueueListAndPlay(songs, startIndex, insertAfterCurrent = false)
+            "play_next" -> {
+                if (listPlayback && songs.size > 1) {
+                    val ordered = if (enableShuffle == true) songs.shuffled() else songs.drop(validStart)
+                    playNextResolving(listPlayback = true) { ordered }
+                } else {
+                    playNext(songs[validStart])
+                }
+            }
+            "add_to_end" -> {
+                val ordered = if (listPlayback && enableShuffle == true) songs.shuffled() else songs
+                insertQueueListAndPlay(ordered, if (listPlayback && enableShuffle == true) 0 else validStart, insertAfterCurrent = false)
+            }
             else -> {
                 Log.w(TAG, "Unknown list queue action '$action', falling back to replace")
                 playQueue(
                     songs = songs,
-                    enableShuffle = keepShuffle,
-                    startIndex = startIndex,
-                    pinStartIndex = keepShuffle,
+                    enableShuffle = resolvedShuffle,
+                    startIndex = validStart,
+                    sourceLabel = sourceLabel,
+                    pinStartIndex = resolvedShuffle,
                     respectQueueRule = false
                 )
             }
@@ -6040,128 +6241,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         insertAfterCurrent: Boolean
     ) {
         if (songs.isEmpty()) return
-
-        val validStartIndex = startIndex.coerceIn(0, songs.lastIndex)
-
-        viewModelScope.launch(Dispatchers.Default) {
-            try {
-                val mediaItems = songs.map { it.toMediaItem() }
-
-                withContext(Dispatchers.Main) {
-                    mediaController?.let { controller ->
-                        val currentQueueSongs = _currentQueue.value.songs.toMutableList()
-                        val currentControllerIndex = controller.currentMediaItemIndex
-
-                        val calculatedInsertIndex = if (insertAfterCurrent) {
-                            if (controller.mediaItemCount <= 0 || currentControllerIndex == C.INDEX_UNSET) {
-                                controller.mediaItemCount
-                            } else {
-                                (currentControllerIndex + 1).coerceAtMost(controller.mediaItemCount)
-                            }
-                        } else {
-                            controller.mediaItemCount
-                        }
-
-                        val insertIndex = calculatedInsertIndex.coerceIn(0, currentQueueSongs.size)
-                        currentQueueSongs.addAll(insertIndex, songs)
-                        controller.addMediaItems(insertIndex, mediaItems)
-
-                        val isPlayingOrActive = (controller.playbackState == Player.STATE_READY || controller.playbackState == Player.STATE_BUFFERING) &&
-                                currentControllerIndex != C.INDEX_UNSET && _currentQueue.value.songs.isNotEmpty()
-
-                        if (isPlayingOrActive) {
-                            val activeIndex = currentControllerIndex.coerceIn(0, currentQueueSongs.lastIndex)
-                            _currentQueue.value = Queue(currentQueueSongs, activeIndex)
-                            saveQueueToPersistence()
-
-                            if (controller.shuffleModeEnabled) {
-                                viewModelScope.launch {
-                                    delay(50)
-                                    syncQueueWithMediaController()
-                                }
-                            }
-
-                            val toastContext = getApplication<android.app.Application>().applicationContext
-                            val msg = if (insertAfterCurrent) {
-                                "${songs.size} ${if (songs.size == 1) "song" else "songs"} will play next"
-                            } else {
-                                "Added ${songs.size} ${if (songs.size == 1) "song" else "songs"} to queue"
-                            }
-                            android.widget.Toast.makeText(toastContext, msg, android.widget.Toast.LENGTH_SHORT).show()
-
-                            Log.d(
-                                TAG,
-                                "Appended ${songs.size} songs (${if (insertAfterCurrent) "play_next" else "add_to_end"}) without interrupting current playback at activeIndex=$activeIndex"
-                            )
-                        } else {
-                            val targetQueueIndex = (insertIndex + validStartIndex)
-                                .coerceIn(0, currentQueueSongs.lastIndex.coerceAtLeast(0))
-                            val targetSong = currentQueueSongs[targetQueueIndex]
-
-                            val targetControllerIndex = if (controller.shuffleModeEnabled) {
-                                val occurrence = resolveQueueOccurrenceInList(
-                                    queueSongs = currentQueueSongs,
-                                    songId = targetSong.id,
-                                    queueIndex = targetQueueIndex
-                                )
-                                findControllerIndexForSong(targetSong.id, occurrence)
-                                    ?: currentControllerIndex.takeIf { it != C.INDEX_UNSET }
-                                    ?: 0
-                            } else {
-                                targetQueueIndex
-                            }
-
-                            _currentQueue.value = Queue(currentQueueSongs, targetQueueIndex)
-
-                            controller.seekToDefaultPosition(targetControllerIndex)
-                            controller.prepare()
-                            if (!canStartPlayback("insertQueueListAndPlay")) return@let
-                            controller.play()
-
-                            _currentSong.value = targetSong
-                            _isPlaying.value = true
-                            _isFavorite.value = _favoriteSongs.value.contains(targetSong.id)
-
-                            updateRecentlyPlayed(targetSong)
-                            updateListeningStats(targetSong)
-                            startProgressUpdates()
-                            saveQueueToPersistence()
-
-                            if (controller.shuffleModeEnabled) {
-                                viewModelScope.launch {
-                                    delay(50)
-                                    syncQueueWithMediaController()
-                                }
-                            }
-
-                            Log.d(
-                                TAG,
-                                "Inserted ${songs.size} songs (${if (insertAfterCurrent) "play_next" else "add_to_end"}) and started at queueIndex=$targetQueueIndex"
-                            )
-                        }
-                    } ?: run {
-                        val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
-                        playQueue(
-                            songs = songs,
-                            enableShuffle = keepShuffle,
-                            startIndex = validStartIndex,
-                            pinStartIndex = keepShuffle
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error inserting queue list with action", e)
-                withContext(Dispatchers.Main) {
-                    val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
-                    playQueue(
-                        songs = songs,
-                        enableShuffle = keepShuffle,
-                        startIndex = validStartIndex,
-                        pinStartIndex = keepShuffle
-                    )
-                }
-            }
+        if (insertAfterCurrent) {
+            playNextResolving(listPlayback = songs.size > 1) { songs.drop(startIndex.coerceIn(0, songs.lastIndex)) }
+            return
         }
+        val validStartIndex = startIndex.coerceIn(0, songs.lastIndex)
+        val ordered = if (validStartIndex > 0) songs.drop(validStartIndex) + songs.take(validStartIndex) else songs
+        enqueueAddToEndResolving { ordered }
     }
 
     fun playQueue(
@@ -6170,22 +6256,23 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         startIndex: Int = 0,
         sourceLabel: String? = null,
         pinStartIndex: Boolean = false,
-        respectQueueRule: Boolean = true
+        respectQueueRule: Boolean = true,
+        preservePending: Boolean = false,
+        contextAutoAddedFromIndex: Int? = null
     ) {
         if (respectQueueRule && songs.isNotEmpty() &&
             enqueueSelectionIfRequested(listOf(songs[startIndex.coerceIn(0, songs.lastIndex)]))) return
         Log.d(
             TAG,
-            "Playing queue with ${songs.size} songs, shuffle: $enableShuffle, startIndex: $startIndex, source: $sourceLabel, pinStartIndex: $pinStartIndex"
+            "Playing queue with ${songs.size} songs, shuffle: $enableShuffle, startIndex: $startIndex, source: $sourceLabel, pinStartIndex: $pinStartIndex, preservePending: $preservePending"
         )
 
         if (!canStartPlayback("playQueue")) {
             return
         }
         
-        // Clear current lyrics to prevent showing stale lyrics from previous song
-        _currentLyrics.value = null
-        currentFetchingSongId = null
+        // Clear current lyrics & cancel any in-flight fetch to prevent showing stale lyrics from previous song
+        resetLyricsStateForSongChange()
         
         if (songs.isEmpty()) {
             Log.e(TAG, "Cannot play empty queue")
@@ -6199,15 +6286,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     startIndex = startIndex,
                     sourceLabel = sourceLabel,
                     pinStartIndex = pinStartIndex,
-                    respectQueueRule = respectQueueRule
+                    respectQueueRule = respectQueueRule,
+                    preservePending = preservePending,
+                    contextAutoAddedFromIndex = contextAutoAddedFromIndex
                 )
             }
         ) {
             return
         }
-
-        // Clear current lyrics to prevent showing stale lyrics from previous song
-        _currentLyrics.value = null
 
         // Validate startIndex
         val validStartIndex = startIndex.coerceIn(0, songs.size - 1)
@@ -6226,11 +6312,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Create all media items on background thread
                 val mediaItems = finalSongs.mapIndexed { index, song ->
                     val item = song.toMediaItem()
-                    if (index == 0 && enableShuffle != null) {
-                        // Carry intent atomically across an engine switch. A separate shuffle
-                        // setter may be elided when the old player already has that value.
+                    val isAutoContext = contextAutoAddedFromIndex != null && index >= contextAutoAddedFromIndex
+                    val attachHeaderExtras = index == 0 && (enableShuffle != null || preservePending)
+                    if (attachHeaderExtras || isAutoContext) {
                         val extras = android.os.Bundle(item.mediaMetadata.extras ?: android.os.Bundle.EMPTY).apply {
-                            putBoolean(PlayNextCommand.REQUESTED_SHUFFLE, enableShuffle)
+                            if (index == 0 && enableShuffle != null) {
+                                // Carry intent atomically across an engine switch. A separate shuffle
+                                // setter may be elided when the old player already has that value.
+                                putBoolean(PlayNextCommand.REQUESTED_SHUFFLE, enableShuffle)
+                            }
+                            if (index == 0 && preservePending) {
+                                putBoolean(PlayNextCommand.PRESERVE_PENDING, true)
+                            }
+                            if (isAutoContext) {
+                                putBoolean(PlayNextCommand.CONTEXT_AUTO_ADDED, true)
+                            }
                         }
                         item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
                     } else item
@@ -6288,6 +6384,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             _favoriteSongs.value.contains(song.id)
                         } ?: false
 
+                        // Fetch lyrics immediately for the newly selected starting song so
+                        // playlists/resumed selections never wait on a skipped transition callback.
+                        fetchLyricsForCurrentSong()
+
                         startProgressUpdates()
 
                         Log.d(TAG, "Successfully started playback of queue with ${finalSongs.size} songs from index $finalStartIndex")
@@ -6295,20 +6395,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         // Debug queue state
                         debugQueueState()
 
-                        // Immediate sync check for consistency
+                        // Sync service-owned queue (captures preserved pending items and unique tokens)
                         viewModelScope.launch {
-                            delay(200) // Short delay to let MediaController settle
-                            if (controller.mediaItemCount != finalSongs.size) {
-                                Log.w(TAG, "Queue size mismatch detected immediately - expected ${finalSongs.size}, got ${controller.mediaItemCount}")
-                                syncQueueWithMediaController()
-                            }
-                            // Secondary check after slightly longer delay
-                            delay(300)
-                            if (controller.mediaItemCount != _currentQueue.value.songs.size) {
-                                Log.w(TAG, "Queue size mismatch after secondary check - syncing again")
-                                syncQueueWithMediaController()
-                                debugQueueState()
-                            }
+                            delay(150)
+                            syncServiceOwnedQueue(controller)
                         }
                     }
                 }
@@ -6413,6 +6503,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 pausedByZeroVolume = false
                 _showZeroVolumePauseDialog.value = false
                 if (!canStartPlayback("togglePlayPause")) return
+                if (controller.playbackState == Player.STATE_IDLE) {
+                    controller.prepare()
+                }
                 controller.play()
                 _isPlaying.value = true
                 startProgressUpdates()
@@ -6434,6 +6527,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         Log.d(TAG, "Resuming music playback")
         mediaController?.let { controller ->
             if (!canStartPlayback("resumeMusic")) return
+            if (controller.playbackState == Player.STATE_IDLE) {
+                controller.prepare()
+            }
             controller.play()
             _isPlaying.value = true
             startProgressUpdates()
@@ -8654,70 +8750,74 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Add a song to the queue
+     * Add a song to the end of the service-owned queue without disrupting playback or Legacy Car Mode.
      */
-    fun addSongToQueue(song: Song) {
-        Log.d(TAG, "Adding song to queue: ${song.title}")
+    fun addSongToQueue(song: Song) = enqueueAddToEndResolving { listOf(song) }
 
-        // Clear any previous error
-        _queueOperationError.value = null
-
-        mediaController?.let { controller ->
-            try {
-                val mediaItem = song.toMediaItem()
-
-                // Add to media controller queue
-                controller.addMediaItem(mediaItem)
-
-                // If nothing is currently playing, start playback
-                if (controller.playbackState == Player.STATE_IDLE || controller.playbackState == Player.STATE_ENDED) {
-                    controller.prepare()
-                    if (!canStartPlayback("addSongToQueue")) return@let
-                    controller.play()
-                }
-
-                // Update the queue in our state
-                if (controller.shuffleModeEnabled) {
-                    // When shuffle is enabled, sync with MediaController to get the correct order
-                    viewModelScope.launch {
-                        delay(50) // Small delay to let MediaController update
-                        syncQueueWithMediaController()
+    /** Serializes Add-to-Queue appends with Play Next & queue edits so user-queued songs are never lost. */
+    private fun enqueueAddToEndResolving(resolveSongs: suspend () -> List<Song>) {
+        viewModelScope.launch {
+            playNextRequests.withLock {
+                _queueOperationError.value = null
+                try {
+                    val songs = resolveSongs()
+                    if (songs.isEmpty()) return@withLock
+                    if (mediaController == null) {
+                        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+                        if (!ensureControllerReadyForPlayback("addToQueue") { ready.complete(Unit) }) {
+                            check(withTimeoutOrNull(15_000) { ready.await(); true } == true) {
+                                "Playback service did not connect"
+                            }
+                        }
                     }
-                } else {
-                    // When shuffle is disabled, we can safely update the queue manually
-                    val currentQueueSongs = _currentQueue.value.songs.toMutableList()
-                    currentQueueSongs.add(song)
-
-                    // Make sure current index is valid and matches MediaController
-                    val currentIndex = if (_currentQueue.value.currentIndex == -1 && currentQueueSongs.size == 1) {
-                        // First song added to empty queue
-                        0
-                    } else if (controller.currentMediaItemIndex >= 0 && controller.currentMediaItemIndex < currentQueueSongs.size) {
-                        // Use MediaController's current index for accuracy
-                        controller.currentMediaItemIndex
+                    val controller = mediaController ?: error("Playback controller unavailable")
+                    if ((controller.currentMediaItem == null || controller.playbackState == Player.STATE_IDLE ||
+                            controller.playbackState == Player.STATE_ENDED) && !canStartPlayback("addToQueue")
+                    ) return@withLock
+                    for (batch in songs.chunked(24)) {
+                        val bundles = withContext(Dispatchers.Default) {
+                            batch.map { it.toMediaItem().toBundleIncludeLocalConfiguration() }
+                        }
+                        val args = Bundle().apply {
+                            putParcelableArrayList(PlayNextCommand.ITEMS, ArrayList(bundles))
+                        }
+                        val result = suspendCancellableCoroutine<SessionResult> { continuation ->
+                            val future = controller.sendCustomCommand(
+                                SessionCommand(PlayNextCommand.ADD_TO_END, Bundle.EMPTY),
+                                args
+                            )
+                            future.addListener({
+                                if (continuation.isActive) {
+                                    try { continuation.resume(future.get()) }
+                                    catch (_: Exception) { continuation.resume(SessionResult(androidx.media3.session.SessionError.ERROR_UNKNOWN)) }
+                                }
+                            }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+                        }
+                        check(result.resultCode == SessionResult.RESULT_SUCCESS) {
+                            "Playback service rejected Add to Queue (${result.resultCode})"
+                        }
+                        syncServiceOwnedQueue(controller)
+                    }
+                    val context = getApplication<Application>().applicationContext
+                    val message = if (songs.size == 1) {
+                        context.getString(R.string.added_to_queue_simple, songs.single().title)
                     } else {
-                        _currentQueue.value.currentIndex
+                        context.resources.getQuantityString(R.plurals.songs_added_to_queue, songs.size, songs.size)
                     }
-
-                    _currentQueue.value = Queue(currentQueueSongs, currentIndex)
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error adding songs to queue", e)
+                    val errorMsg = "Failed to add songs to queue: ${e.message}"
+                    _queueOperationError.value = errorMsg
+                    android.widget.Toast.makeText(
+                        getApplication<Application>().applicationContext,
+                        R.string.musicviewmodel_failed_to_add_to,
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 }
-
-                // Save queue to persistence
-                saveQueueToPersistence()
-
-                val toastContext = getApplication<android.app.Application>().applicationContext
-                android.widget.Toast.makeText(toastContext, toastContext.getString(R.string.added_to_queue_simple, song.title), android.widget.Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error adding song to queue", e)
-                val errorMsg = "Failed to add '${song.title}' to queue: ${e.message}"
-                _queueOperationError.value = errorMsg
-                android.widget.Toast.makeText(getApplication<android.app.Application>().applicationContext, errorMsg, android.widget.Toast.LENGTH_SHORT).show()
             }
-        } ?: run {
-            val errorMsg = "Cannot add song to queue - media controller is null"
-            Log.e(TAG, errorMsg)
-            _queueOperationError.value = errorMsg
-            android.widget.Toast.makeText(getApplication<android.app.Application>().applicationContext, R.string.musicviewmodel_failed_to_add_to, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -8820,93 +8920,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add multiple songs to the queue
      */
     fun addSongsToQueue(songs: List<Song>) {
-        viewModelScope.launch {
-            Log.d(TAG, "Adding ${songs.size} songs to queue")
-
-            if (songs.isEmpty()) {
-                Log.d(TAG, "No songs to add to queue")
-                return@launch
-            }
-
-            // Clear any previous error
-            _queueOperationError.value = null
-
-            mediaController?.let { controller ->
-                try {
-                    // Build media items in background to avoid UI freeze
-                    val mediaItems = withContext(Dispatchers.Default) {
-                        songs.map { it.toMediaItem() }
-                    }
-
-                    // Add items in batches to prevent ANR
-                    val batchSize = 50
-                    mediaItems.chunked(batchSize).forEach { batch ->
-                        controller.addMediaItems(batch)
-                        // Small delay between batches to keep UI responsive
-                        if (mediaItems.size > batchSize) {
-                            kotlinx.coroutines.delay(10)
-                        }
-                    }
-
-                    // If nothing is currently playing, start playback
-                    if (controller.playbackState == Player.STATE_IDLE || controller.playbackState == Player.STATE_ENDED) {
-                        controller.prepare()
-                        if (!canStartPlayback("addSongsToQueue")) return@launch
-                        controller.play()
-                    }
-
-                    // Update the queue in our state
-                    if (controller.shuffleModeEnabled) {
-                        // When shuffle is enabled, sync with MediaController to get the correct shuffled order
-                        viewModelScope.launch {
-                            delay(100) // Small delay to let MediaController update
-                            syncQueueWithMediaController()
-                        }
-                    } else {
-                        // When shuffle is disabled, we can safely update the queue manually
-                        val currentQueueSongs = _currentQueue.value.songs.toMutableList()
-                        currentQueueSongs.addAll(songs)
-
-                        // Use MediaController index for accuracy
-                        val currentIndex = if (controller.currentMediaItemIndex >= 0) {
-                            controller.currentMediaItemIndex
-                        } else {
-                            _currentQueue.value.currentIndex
-                        }
-
-                        _currentQueue.value = Queue(currentQueueSongs, currentIndex)
-
-                        // Save queue to persistence
-                        saveQueueToPersistence()
-
-                        Log.d(TAG, "Successfully added ${songs.size} songs. Queue now has ${currentQueueSongs.size} songs, current index: $currentIndex")
-                    }
-
-                    val context = getApplication<Application>().applicationContext
-                    val message = if (songs.size == 1) {
-                        context.getString(R.string.added_to_queue_simple, songs.single().title)
-                    } else {
-                        context.resources.getQuantityString(R.plurals.songs_added_to_queue, songs.size, songs.size)
-                    }
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-
-                    // Verify sync
-                    kotlinx.coroutines.delay(200)
-                    if (controller.mediaItemCount != _currentQueue.value.songs.size) {
-                        Log.w(TAG, "Queue size mismatch after addSongsToQueue - MediaController: ${controller.mediaItemCount}, ViewModel: ${_currentQueue.value.songs.size}")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error adding songs to queue", e)
-                    _queueOperationError.value = "Failed to add ${songs.size} songs to queue: ${e.message}"
-                }
-            } ?: run {
-                val errorMsg = "Cannot add songs to queue - media controller is null"
-                Log.e(TAG, errorMsg)
-                _queueOperationError.value = errorMsg
-            }
+        if (songs.isEmpty()) {
+            Log.d(TAG, "No songs to add to queue")
+            return
         }
+        enqueueAddToEndResolving { songs }
     }
 
     /**
@@ -9050,6 +9068,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         Log.d(TAG, "Using controller to play: ${song.title}")
 
         try {
+            resetLyricsStateForSongChange()
             // Clear existing queue to avoid conflicts
             controller.clearMediaItems()
             controller.setMediaItem(mediaItem)
@@ -9071,6 +9090,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
             // Update favorite status
             _isFavorite.value = _favoriteSongs.value.contains(song.id)
+
+            fetchLyricsForCurrentSong()
 
             // Start progress tracking
             startProgressUpdates()
@@ -9129,7 +9150,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (enqueueSelectionIfRequested(songs.shuffled(), listPlayback = true)) return
         Log.d(TAG, "Playing shuffled list of songs: ${songs.size} songs")
         if (songs.isNotEmpty()) {
-            playQueue(songs, enableShuffle = true)
+            playQueueWithUserRule(songs, startIndex = 0, sourceLabel = "Shuffled", listPlayback = true, enableShuffle = true)
         } else {
             Log.e(TAG, "No songs provided to play shuffled")
         }
@@ -9139,7 +9160,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val allSongs = _songs.value
         if (allSongs.isEmpty()) return
         if (enqueueSelectionIfRequested(allSongs.shuffled(), listPlayback = true)) return
-        playQueue(allSongs, enableShuffle = true)
+        playQueueWithUserRule(allSongs, startIndex = 0, sourceLabel = "All Songs", listPlayback = true, enableShuffle = true)
     }
 
     // Search history methods
@@ -9739,7 +9760,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playAlbumShuffled(album: Album) {
         if (queuesNewSelections()) {
-            playNextResolving { repository.getSongsForAlbumLocal(album.id).shuffled() }
+            playNextResolving(listPlayback = true) { repository.getSongsForAlbumLocal(album.id).shuffled() }
             return
         }
         viewModelScope.launch {
@@ -9747,7 +9768,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val songs = repository.getSongsForAlbumLocal(album.id)
             Log.d(TAG, "Found ${songs.size} songs for album")
             if (songs.isNotEmpty()) {
-                playQueue(songs, enableShuffle = true)
+                playQueueWithUserRule(songs, startIndex = 0, sourceLabel = "Album · ${album.title}", listPlayback = true, enableShuffle = true)
             } else {
                 Log.e(TAG, "No songs found for album: ${album.title} (ID: ${album.id})")
                 debugQueueState()
@@ -9759,7 +9780,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (enqueueSelectionIfRequested(playlist.songs.shuffled(), listPlayback = true)) return
         Log.d(TAG, "Playing shuffled playlist: ${playlist.name}")
         if (playlist.songs.isNotEmpty()) {
-            playQueue(playlist.songs, enableShuffle = true)
+            playQueueWithUserRule(playlist.songs, startIndex = 0, sourceLabel = "Playlist · ${playlist.name}", listPlayback = true, enableShuffle = true)
         } else {
             Log.e(TAG, "No songs found in playlist: ${playlist.name}")
         }

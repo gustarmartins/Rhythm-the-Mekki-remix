@@ -315,6 +315,23 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                                 )
                             )
                         )
+                        if (bluetoothLyricsEnabled) {
+                            add(
+                                toMaterial3SettingsItem(
+                                    context = context,
+                                    hapticFeedback = hapticFeedback,
+                                    item = SettingItem(
+                                        icon = MaterialSymbolIcon("directions_car"),
+                                        title = context.getString(R.string.bluetooth_lyrics_text_mode),
+                                        description = bluetoothLyricsTextModeSummary(
+                                            context,
+                                            bluetoothLyricsTextMode
+                                        ),
+                                        onClick = { showBluetoothLyricsTextModeDialog = true }
+                                    )
+                                )
+                            )
+                        }
                         if (showLyrics) {
                             add(
                                 toMaterial3SettingsItem(
@@ -323,9 +340,14 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                                     item = SettingItem(
                                         icon = MaterialSymbolIcon("fullscreen", filled = true),
                                         title = stringResource(R.string.playercustomizationsettingsscreen_tap_lyrics_for_immersive),
-                                        description = context.getString(R.string.lyrics_settings_open_fullscreen_desc),
+                                        description = if (isExpressiveActive) {
+                                            context.getString(R.string.lyrics_settings_not_supported_expressive)
+                                        } else {
+                                            context.getString(R.string.lyrics_settings_open_fullscreen_desc)
+                                        },
                                         toggleState = tapLyricsToFullScreen,
-                                        onToggleChange = { appSettings.setTapLyricsToFullScreen(it) }
+                                        onToggleChange = { appSettings.setTapLyricsToFullScreen(it) },
+                                        enabled = !isExpressiveActive
                                     )
                                 )
                             )
@@ -350,26 +372,16 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                                     context = context,
                                     hapticFeedback = hapticFeedback,
                                     item = SettingItem(
-                                        icon = MaterialSymbolIcon("directions_car"),
-                                        title = context.getString(R.string.bluetooth_lyrics_text_mode),
-                                        description = bluetoothLyricsTextModeSummary(
-                                            context,
-                                            bluetoothLyricsTextMode
-                                        ),
-                                        onClick = { showBluetoothLyricsTextModeDialog = true }
-                                    )
-                                )
-                            )
-                            add(
-                                toMaterial3SettingsItem(
-                                    context = context,
-                                    hapticFeedback = hapticFeedback,
-                                    item = SettingItem(
                                         icon = MaterialSymbolIcon("blur_on"),
                                         title = stringResource(R.string.settings_show_lyrics_background_artwork),
-                                        description = stringResource(R.string.settings_show_lyrics_background_artwork_desc),
+                                        description = if (isExpressiveActive) {
+                                            context.getString(R.string.lyrics_settings_not_supported_expressive)
+                                        } else {
+                                            stringResource(R.string.settings_show_lyrics_background_artwork_desc)
+                                        },
                                         toggleState = showLyricsBackgroundArtwork,
-                                        onToggleChange = { appSettings.setShowLyricsBackgroundArtwork(it) }
+                                        onToggleChange = { appSettings.setShowLyricsBackgroundArtwork(it) },
+                                        enabled = !isExpressiveActive
                                     )
                                 )
                             )

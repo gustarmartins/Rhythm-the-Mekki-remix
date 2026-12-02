@@ -22,13 +22,24 @@ internal class BluetoothMetadataRateLimiter(
         songId: String,
         line: String?,
         nowMs: Long,
-        minimumIntervalMs: Long = defaultMinimumIntervalMs
+        minimumIntervalMs: Long = defaultMinimumIntervalMs,
+        minChunkHoldMs: Long = 0L
     ): Boolean {
         val safeMinimumIntervalMs = minimumIntervalMs.coerceAtLeast(0L)
+        val safeMinChunkHoldMs = minChunkHoldMs.coerceAtLeast(0L)
         if (songId == lastPublishedSongId && line == lastPublishedLine) return false
+        val replacingDisplayedPiece =
+            songId == lastPublishedSongId &&
+                !lastPublishedLine.isNullOrBlank() &&
+                !line.isNullOrBlank()
+        val requiredIntervalMs = if (replacingDisplayedPiece) {
+            maxOf(safeMinimumIntervalMs, safeMinChunkHoldMs)
+        } else {
+            safeMinimumIntervalMs
+        }
         if (
             songId == lastPublishedSongId &&
-                nowMs - lastPublishedAtMs < safeMinimumIntervalMs
+                nowMs - lastPublishedAtMs < requiredIntervalMs
         ) {
             return false
         }

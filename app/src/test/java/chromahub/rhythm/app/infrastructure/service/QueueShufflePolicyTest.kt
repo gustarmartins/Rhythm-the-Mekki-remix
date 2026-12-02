@@ -63,6 +63,23 @@ class QueueShufflePolicyTest {
         assertTrue(plan.pending.isEmpty())
     }
 
+    @Test fun freshShuffleSelectionWithPreservePendingKeepsManualRequestsRightAfterStart() {
+        val freshWithPreserved = listOf("NewStart", "Jump-1", "Brave", "ctx-1", "ctx-2", "ctx-3")
+        val plan = planQueueShuffle(
+            tokens = freshWithPreserved,
+            current = 0,
+            pending = listOf("Jump-1", "Brave"),
+            original = freshWithPreserved,
+            enabled = true,
+            random = Random(11),
+            freshSelection = true,
+            preservePending = true
+        )
+        assertEquals(listOf("NewStart", "Jump-1", "Brave"), plan.order.take(3))
+        assertEquals(listOf("Jump-1", "Brave"), plan.pending)
+        assertEquals(freshWithPreserved.toSet(), plan.order.toSet())
+    }
+
     @Test fun savedOccurrencesDistinguishDuplicatesAndRejectStaleIdLists() {
         val saved = SavedPlaybackQueue(listOf("song", "gone", "song", "tail"),
             listOf("song-1", "gone-1", "song-2", "tail-1"), listOf("song-2"), emptyList(), true)

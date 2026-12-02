@@ -16,11 +16,12 @@ internal data class QueueShufflePlan(val order: List<String>, val pending: List<
 /** Shuffle changes context only. Played occurrences and the FIFO manual segment stay put. */
 internal fun planQueueShuffle(
     tokens: List<String>, current: Int, pending: List<String>, original: List<String>,
-    enabled: Boolean, random: Random = Random.Default, freshSelection: Boolean = false
+    enabled: Boolean, random: Random = Random.Default, freshSelection: Boolean = false,
+    preservePending: Boolean = false
 ): QueueShufflePlan {
     require(tokens.size == tokens.toSet().size && tokens.none(String::isBlank))
     require(current in tokens.indices)
-    val requests = if (freshSelection) emptyList() else remainingPlayNext(tokens, current, pending)
+    val requests = if (freshSelection && !preservePending) emptyList() else remainingPlayNext(tokens, current, pending)
     val prefix = if (freshSelection) listOf(tokens[current]) else tokens.take(current + 1)
     val lists = if (freshSelection) emptyList() else queuedListPrefix(tokens.drop(current + 1), requests)
     val excluded = (prefix + requests + lists).toSet()

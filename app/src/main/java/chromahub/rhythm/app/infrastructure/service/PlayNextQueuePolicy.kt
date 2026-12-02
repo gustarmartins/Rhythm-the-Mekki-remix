@@ -3,6 +3,7 @@ package chromahub.rhythm.app.infrastructure.service
 /** Private app/service protocol for ordered additions, independent of the AVRCP view. */
 object PlayNextCommand {
     const val ACTION = "chromahub.rhythm.app.ENQUEUE_PLAY_NEXT"
+    const val ADD_TO_END = "chromahub.rhythm.app.ENQUEUE_ADD_TO_END"
     const val GET_QUEUE = "chromahub.rhythm.app.GET_PLAYBACK_QUEUE"
     const val CLEAR_EXCEPT_CURRENT = "chromahub.rhythm.app.CLEAR_QUEUE_EXCEPT_CURRENT"
     const val PERSIST_QUEUE = "chromahub.rhythm.app.PERSIST_PLAYBACK_QUEUE"
@@ -23,6 +24,8 @@ object PlayNextCommand {
     const val REQUESTED_SHUFFLE = "rhythm_requested_shuffle"
     const val RESTORED_PENDING = "rhythm_restored_pending"
     const val RESTORED_ORIGINAL = "rhythm_restored_original"
+    const val PRESERVE_PENDING = "rhythm_preserve_pending"
+    const val CONTEXT_AUTO_ADDED = "rhythm_context_auto_added"
 }
 
 // The prefix survives queue persistence because occurrence tokens are saved verbatim.
@@ -63,7 +66,7 @@ internal fun planPlayNextInsertion(
     val consumed = pendingTokens.indexOf(entryTokens.getOrNull(currentIndex))
     val candidates = if (consumed >= 0) pendingTokens.drop(consumed + 1) else pendingTokens
     val future = playbackOrder.drop(currentPosition + 1).mapNotNull { entryTokens[it] }.toSet()
-    val pending = candidates.filter { it in future }
+    val pending = candidates.filter { it in future }.distinct()
     val byToken = entryTokens.withIndex().filter { it.value != null }.associate { it.value to it.index }
     val ahead = if (listPlayback) pending + queuedListPrefix(
         playbackOrder.drop(currentPosition + 1).map { entryTokens[it] }, pending

@@ -1089,7 +1089,8 @@ private fun LocalNavigationContent(
             shouldEnqueueSelection = { viewModel.queuesNewSelections() },
             onQueueSelection = { listPlayback, resolveSongs ->
                 viewModel.playNextResolving(listPlayback) { resolveSongs().mapNotNull { it.toLocalSong() } }
-            }
+            },
+            isShuffleEnabled = { viewModel.isShuffleEnabled.value }
         ) { streamingQueue, startIndex, shuffle ->
             val mappedQueue = streamingQueue.mapNotNull { it.toLocalSong() }
             if (mappedQueue.isEmpty()) {
@@ -1114,8 +1115,13 @@ private fun LocalNavigationContent(
                 return@setPlaybackHandler true
             }
             // Preserve explicit album/list shuffle intent instead of applying the row-click preference again.
-            viewModel.playQueue(mappedQueue, enableShuffle = shuffle, startIndex = safeIndex,
-                pinStartIndex = true)
+            viewModel.playQueue(
+                mappedQueue,
+                enableShuffle = shuffle,
+                startIndex = safeIndex,
+                pinStartIndex = true,
+                preservePending = viewModel.isResumeSelectionFromPlayNext()
+            )
             navController.navigate(Screen.Player.route) {
                 launchSingleTop = true
             }

@@ -379,6 +379,7 @@ fun applyAutoWordSync(syncedLyrics: SemanticLyrics.SyncedLyrics) {
     }
 
     syncedLyrics.text.forEach { line ->
+        if (line.isTranslated) return@forEach
         if (line.words != null) return@forEach
         if (line.text.isBlank()) return@forEach
         if (line.end <= line.start) return@forEach

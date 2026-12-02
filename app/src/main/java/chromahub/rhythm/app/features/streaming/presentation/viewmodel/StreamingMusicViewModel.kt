@@ -76,6 +76,7 @@ class StreamingMusicViewModel(application: Application) : AndroidViewModel(appli
     private val notificationManager = StreamingNotificationManager(application)
     private var queueSelectionHandler: ((Boolean, suspend () -> List<StreamingSong>) -> Unit)? = null
     private var queueSelectionRequested: (() -> Boolean)? = null
+    private var liveShuffleEnabledProvider: (() -> Boolean)? = null
     private var playbackHandler: ((List<StreamingSong>, Int, Boolean) -> Boolean)? = null
     private var seekProgressHandler: ((Float) -> Unit)? = null
     private var seekPositionHandler: ((Long) -> Unit)? = null
@@ -657,10 +658,12 @@ class StreamingMusicViewModel(application: Application) : AndroidViewModel(appli
     fun setPlaybackHandler(
         shouldEnqueueSelection: () -> Boolean = { false },
         onQueueSelection: (Boolean, suspend () -> List<StreamingSong>) -> Unit = { _, _ -> },
+        isShuffleEnabled: () -> Boolean = { appSettings.savedShuffleState.value },
         handler: (List<StreamingSong>, Int, Boolean) -> Boolean
     ) {
         queueSelectionRequested = shouldEnqueueSelection
         queueSelectionHandler = onQueueSelection
+        liveShuffleEnabledProvider = isShuffleEnabled
         playbackHandler = handler
     }
 
@@ -1145,7 +1148,8 @@ class StreamingMusicViewModel(application: Application) : AndroidViewModel(appli
             .takeIf { it >= 0 }
             ?: 0
 
-        val keepShuffle = appSettings.keepShuffleOnSelection.value && appSettings.savedShuffleState.value
+        val keepShuffle = appSettings.keepShuffleOnSelection.value &&
+            (liveShuffleEnabledProvider?.invoke() ?: appSettings.savedShuffleState.value)
         playQueue(queueSource, startIndex = selectedIndex, shuffle = keepShuffle, pinStartIndex = keepShuffle)
     }
 
@@ -1296,6 +1300,13 @@ class StreamingMusicViewModel(application: Application) : AndroidViewModel(appli
      * Play a playlist.
      */
     fun playPlaylist(playlist: StreamingPlaylist) {
+        // Reserve FIFO order before async track loading so later clicks cannot jump ahead.
+        if (queueSelectionRequested?.invoke() == true) {
+            queueSelectionHandler?.invoke(true) {
+                playlist.getTracks().mapNotNull { resolveSongForEnqueue(it) }
+            }
+            return
+        }
         viewModelScope.launch {
             val tracks = playlist.getTracks()
             if (tracks.isNotEmpty()) {

@@ -144,7 +144,7 @@ fun ReplayGainSettingsScreen(
         ) {
             item(key = "replay_gain_controls") {
                 AnimatedVisibility(
-                    visible = replayGain,
+                    visible = replayGain && !isOffloadEnforced,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
@@ -199,7 +199,7 @@ fun ReplayGainSettingsScreen(
                                 ) {
                                     Text(stringResource(R.string.replay_gain_preamp_tagged))
                                     Text(
-                                        text = "${replayGainPreamp.toInt()} dB",
+                                        text = "${kotlin.math.round(replayGainPreamp).toInt()} dB",
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -211,17 +211,17 @@ fun ReplayGainSettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     val preampSliderState = remember {
                                         SliderState(
-                                            value = replayGainPreamp,
-                                            steps = 30,
+                                            value = kotlin.math.round(replayGainPreamp),
+                                            steps = 29,
                                             trackRange = -15f..15f
                                         )
                                     }
-                                    preampSliderState.value = replayGainPreamp
+                                    preampSliderState.value = kotlin.math.round(replayGainPreamp)
                                     Slider(
                                         state = preampSliderState,
                                         onValueChange = {
                                             HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                                            appSettings.setReplayGainPreamp(it)
+                                            appSettings.setReplayGainPreamp(kotlin.math.round(it))
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -237,7 +237,7 @@ fun ReplayGainSettingsScreen(
                                 ) {
                                     Text(stringResource(R.string.replay_gain_preamp_untagged))
                                     Text(
-                                        text = "${replayGainPreampUntagged.toInt()} dB",
+                                        text = "${kotlin.math.round(replayGainPreampUntagged).toInt()} dB",
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -249,17 +249,17 @@ fun ReplayGainSettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     val untaggedPreampSliderState = remember {
                                         SliderState(
-                                            value = replayGainPreampUntagged,
-                                            steps = 30,
+                                            value = kotlin.math.round(replayGainPreampUntagged),
+                                            steps = 29,
                                             trackRange = -15f..15f
                                         )
                                     }
-                                    untaggedPreampSliderState.value = replayGainPreampUntagged
+                                    untaggedPreampSliderState.value = kotlin.math.round(replayGainPreampUntagged)
                                     Slider(
                                         state = untaggedPreampSliderState,
                                         onValueChange = {
                                             HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                                            appSettings.setReplayGainPreampUntagged(it)
+                                            appSettings.setReplayGainPreampUntagged(kotlin.math.round(it))
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     )

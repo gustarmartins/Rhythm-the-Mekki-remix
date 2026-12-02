@@ -16,7 +16,11 @@ import chromahub.rhythm.app.shared.data.model.AppSettings
 @Composable
 internal fun ListeningControlsDialog(appSettings: AppSettings, onDismiss: () -> Unit) {
     val device = remember { appSettings.currentBluetoothDisplayDevice.value }
-    val initial = remember { appSettings.effectiveBluetoothLyricsProfile(device) }
+    val currentProfile = {
+        if (device == null) appSettings.defaultBluetoothLyricsProfile()
+        else appSettings.effectiveBluetoothLyricsProfile(device)
+    }
+    val initial = remember { currentProfile() }
     val displayLyrics by appSettings.bluetoothLyricsEnabled.collectAsState()
     val playerLyrics by appSettings.showLyrics.collectAsState()
     val integrations by appSettings.integrationsEnabled.collectAsState()
@@ -29,7 +33,7 @@ internal fun ListeningControlsDialog(appSettings: AppSettings, onDismiss: () -> 
         currentMinChunkHoldMs = initial.minChunkHoldMs,
         currentMetadataUpdateIntervalMs = initial.metadataUpdateIntervalMs,
         onApply = { offset, width, scroll, hold, interval ->
-            val latest = appSettings.effectiveBluetoothLyricsProfile(device)
+            val latest = currentProfile()
             appSettings.setBluetoothLyricsProfile(device, latest.copy(
                 offsetMs = offset, maxChunkChars = width, scrollCharsPerSecond = scroll,
                 minChunkHoldMs = hold, metadataUpdateIntervalMs = interval
@@ -51,10 +55,10 @@ internal fun ListeningControlsDialog(appSettings: AppSettings, onDismiss: () -> 
     )
     if (showTextMode) {
         BluetoothLyricsTextModeDialog(
-            currentMode = appSettings.effectiveBluetoothLyricsProfile(device).textMode,
+            currentMode = currentProfile().textMode,
             onSelect = { mode ->
                 appSettings.setBluetoothLyricsProfile(device,
-                    appSettings.effectiveBluetoothLyricsProfile(device).copy(textMode = mode))
+                    currentProfile().copy(textMode = mode))
             },
             onDismiss = { showTextMode = false }
         )

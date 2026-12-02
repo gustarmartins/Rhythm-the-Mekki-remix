@@ -149,6 +149,7 @@ fun MaterialMiniPlayer(
     val context = LocalContext.current
     val appSettings = remember { AppSettings.getInstance(context) }
     val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
+    val showRemainingTime by appSettings.showRemainingTime.collectAsState()
     val isTablet = windowScreenWidthDp() >= 600
     val isCompactHeight = windowScreenHeightDp() < 500
     val isLargeHeight = windowScreenHeightDp() >= 700
@@ -913,13 +914,14 @@ fun MaterialMiniPlayer(
                                         ),
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
+                                        val currentPosMs = (progress() * song.duration).toLong()
+                                        val rightTimeText = if (showRemainingTime) {
+                                            "-${formatDuration((song.duration - currentPosMs).coerceAtLeast(0L), useHoursFormat)}"
+                                        } else {
+                                            formatDuration(song.duration, useHoursFormat)
+                                        }
                                         Text(
-                                            text = "${
-                                                formatDuration(
-                                                    (progress() * song.duration).toLong(),
-                                                    useHoursFormat
-                                                )
-                                            }/${formatDuration(song.duration, useHoursFormat)}",
+                                            text = "${formatDuration(currentPosMs, useHoursFormat)}/$rightTimeText",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.Medium,
                                                 fontSize = if (isCompactHeight) 8.sp else 10.sp
