@@ -6,6 +6,7 @@
 package chromahub.rhythm.app.infrastructure.service.player
 
 import android.content.Context
+import android.os.Handler
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -22,7 +23,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -393,6 +399,49 @@ class RhythmPlayerEngine(
         val appSettings = AppSettings.getInstance(context)
 
         val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                super.buildAudioRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out
+                )
+                for (i in out.indices) {
+                    val renderer = out[i]
+                    if (renderer is MediaCodecAudioRenderer) {
+                        out[i] = DolbySafeMediaCodecAudioRenderer(
+                            context = context,
+                            codecAdapterFactory = codecAdapterFactory,
+                            mediaCodecSelector = mediaCodecSelector,
+                            enableDecoderFallback = enableDecoderFallback,
+                            eventHandler = eventHandler,
+                            eventListener = eventListener,
+                            audioSink = audioSink
+                        )
+                    } else if (renderer.name.contains("Ffmpeg", ignoreCase = true)) {
+                        out[i] = DolbyDeferringAudioRenderer(renderer) { format ->
+                            PlatformDolbyDecoderPolicy.hasPlatformDecoder(
+                                format = format,
+                                mediaCodecSelector = mediaCodecSelector
+                            )
+                        }
+                    }
+                }
+            }
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
