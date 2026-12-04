@@ -3,6 +3,21 @@ package chromahub.rhythm.app.infrastructure.service
 
 import kotlin.random.Random
 
+/** Only the selected collection is eligible to start a new queue. */
+internal fun queuePlaybackStartIndex(
+    queueSize: Int,
+    requestedIndex: Int,
+    shuffle: Boolean,
+    pinStartIndex: Boolean,
+    continuationStart: Int?,
+    random: Random = Random.Default,
+): Int {
+    require(requestedIndex in 0 until queueSize)
+    if (!shuffle || pinStartIndex || requestedIndex > 0) return requestedIndex
+    val selectionSize = (continuationStart ?: queueSize).coerceIn(1, queueSize)
+    return random.nextInt(selectionSize)
+}
+
 /** Occurrence tokens, never song IDs: two copies of one song are independent requests. */
 internal fun remainingPlayNext(tokens: List<String>, current: Int, pending: List<String>): List<String> {
     val consumed = pending.indexOf(tokens.getOrNull(current))

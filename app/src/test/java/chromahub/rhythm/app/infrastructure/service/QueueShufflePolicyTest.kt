@@ -6,6 +6,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QueueShufflePolicyTest {
+    @Test
+    fun albumPlayStartsFirstTrackWithInheritedShuffleAndLibraryContinuation() {
+        for (seed in 1..50) {
+            assertEquals(0, queuePlaybackStartIndex(50, 0, true, true, 1, Random(seed)))
+            assertEquals(0, queuePlaybackStartIndex(50, 0, true, true, 8, Random(seed)))
+            assertEquals(3, queuePlaybackStartIndex(50, 3, true, false, 8, Random(seed)))
+        }
+    }
+
+    @Test
+    fun shuffledStartSamplesOnlySelectedTracks() {
+        val starts = (1..100).map { seed ->
+            queuePlaybackStartIndex(50, 0, true, false, 3, Random(seed))
+        }.toSet()
+        assertEquals(setOf(0, 1, 2), starts)
+        assertEquals(0, queuePlaybackStartIndex(50, 0, true, false, 1))
+    }
+
+
     private val original = listOf("played", "current", "Jump-1", "Jump-2", "Brave", "a", "b", "c")
     private val requests = listOf("Jump-1", "Jump-2", "Brave")
 
