@@ -2924,7 +2924,7 @@
     <string name="lyrics_translation_language_title">Translation language</string>
     <string name="lyrics_translation_language_desc">Online providers are asked for this language. English is the default and applies to both phone and car lyrics.</string>
     <string name="lyrics_folder_access_title">Folders containing local lyrics</string>
-    <string name="lyrics_folder_access_desc">Grant your Music folder once so Android lets Rhythm read adjacent .lrc, .elrc, .ttml, and .srt files.</string>
+    <string name="lyrics_folder_access_desc">Choose Music once to include its subfolders. Keep each lyrics file beside its audio with the same base name, such as Flash FM.mp3 and Flash FM.lrc.</string>
     <string name="lyrics_folder_access_granted">Local lyrics folder added</string>
     <string name="lyrics_folder_access_failed">Rhythm could not keep access to that folder</string>
     <string name="lyrics_folder_access_clear">Remove local lyrics folder access</string>

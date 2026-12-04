@@ -2601,4 +2601,10 @@
         <item quantity="one">%d música na fila</item>
         <item quantity="other">%d músicas na fila</item>
     </plurals>
+    <string name="lyrics_folder_access_title">Pastas com letras locais</string>
+    <string name="lyrics_folder_access_desc">Selecione a pasta Music uma vez para incluir as subpastas. Guarde cada letra na pasta do áudio e use o mesmo nome, como Flash FM.mp3 e Flash FM.lrc.</string>
+    <plurals name="lyrics_folder_access_count">
+        <item quantity="one">%d pasta autorizada</item>
+        <item quantity="other">%d pastas autorizadas</item>
+    </plurals>
 </resources>

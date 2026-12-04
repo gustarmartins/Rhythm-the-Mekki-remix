@@ -799,13 +799,15 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                             item = SettingItem(
                                 icon = MaterialSymbolIcon("folder_open"),
                                 title = context.getString(R.string.lyrics_folder_access_title),
-                                description = if (lyricsFolderTreeUris.isEmpty()) {
-                                    context.getString(R.string.lyrics_folder_access_desc)
-                                } else {
-                                    context.resources.getQuantityString(
-                                        R.plurals.lyrics_folder_access_count,
-                                        lyricsFolderTreeUris.size, lyricsFolderTreeUris.size
-                                    )
+                                description = buildString {
+                                    append(context.getString(R.string.lyrics_folder_access_desc))
+                                    if (lyricsFolderTreeUris.isNotEmpty()) {
+                                        append("\n")
+                                        append(context.resources.getQuantityString(
+                                            R.plurals.lyrics_folder_access_count,
+                                            lyricsFolderTreeUris.size, lyricsFolderTreeUris.size
+                                        ))
+                                    }
                                 },
                                 onClick = { lyricsFolderLauncher.launch(null) }
                             )
