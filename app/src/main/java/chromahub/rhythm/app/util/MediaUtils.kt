@@ -393,22 +393,20 @@ object MediaUtils {
      */
     fun findSongInMediaStore(context: Context, uri: Uri): Song? {
         return try {
-            // Get the file path from the URI
-            val filePath = when (uri.scheme) {
-                "content" -> {
-                    val projection = arrayOf(MediaStore.Audio.Media.DATA)
-                    context.contentResolver.query(uri, projection, null, null, null)
-                        ?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val dataIndex =
-                                    cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                                cursor.getString(dataIndex)
-                            } else null
-                        }
+            val filePath = when {
+                uri.scheme == "file" -> uri.path
+                uri.scheme != "content" -> null
+                uri.authority == MediaStore.AUTHORITY -> resolveFilePathFromUri(context, uri)
+                else -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
+                    val stat = android.system.Os.fstat(asset.fileDescriptor)
+                    if (!android.system.OsConstants.S_ISREG(stat.st_mode) || asset.startOffset != 0L ||
+                        (asset.declaredLength >= 0 && asset.declaredLength != stat.st_size)
+                    ) return@use null
+                    // Only the opened descriptor identifies the shared file. A provider's display
+                    // name or URI path alone could point us at a different library track.
+                    val path = android.system.Os.readlink("/proc/self/fd/${asset.parcelFileDescriptor.fd}")
+                    externalAudioStoragePath(path)
                 }
-
-                "file" -> uri.path
-                else -> null
             } ?: return null
 
             Log.d(TAG, "Searching MediaStore for file: $filePath")
@@ -527,6 +525,7 @@ object MediaUtils {
      * @return A Song object with metadata extracted from the file
      */
     fun extractMetadataFromUri(context: Context, uri: Uri): Song {
+        findSongInMediaStore(context, uri)?.let { return it }
         Log.d(TAG, "Extracting metadata from URI: $uri")
         val contentResolver = context.contentResolver
         val retriever = MediaMetadataRetriever()

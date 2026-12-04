@@ -3917,7 +3917,7 @@ private fun LocalNavigationContent(
                 ) { backStackEntry ->
                     val artistName = backStackEntry.arguments?.getString("artistName")?.let { Uri.decode(it) } ?: ""
                     val favoriteSongs by viewModel.favoriteSongs.collectAsState()
-                    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+                    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((String?) -> Unit)?>(null) }
                     
                     // Write permission launcher for Android 11+ metadata editing
                     val writePermissionLauncher = rememberLauncherForActivityResult(
@@ -3937,12 +3937,11 @@ private fun LocalNavigationContent(
                                 viewModel.completeMetadataWriteAfterPermission(
                                     onSuccess = {
                                         android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(true)
+                                        pendingMetadataEditCompleteCallback?.invoke(null)
                                         pendingMetadataEditCompleteCallback = null
                                     },
                                     onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(false)
+                                        pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
                                         pendingMetadataEditCompleteCallback = null
                                     }
                                 )
@@ -3952,7 +3951,7 @@ private fun LocalNavigationContent(
                                 viewModel.cancelPendingBatchMetadataWrite()
                             } else {
                                 viewModel.cancelPendingMetadataWrite()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
+                                pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.metadata_write_permission_needed))
                                 pendingMetadataEditCompleteCallback = null
                             }
                             android.widget.Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, android.widget.Toast.LENGTH_LONG).show()
@@ -4100,12 +4099,11 @@ private fun LocalNavigationContent(
                                         if (fileWriteSucceeded) {
                                             android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, android.widget.Toast.LENGTH_SHORT).show()
                                         }
-                                        pendingMetadataEditCompleteCallback?.invoke(true)
+                                        pendingMetadataEditCompleteCallback?.invoke(if (fileWriteSucceeded) null else context.getString(R.string.metadata_library_only))
                                         pendingMetadataEditCompleteCallback = null
                                     },
                                     onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(false)
+                                        pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
                                         pendingMetadataEditCompleteCallback = null
                                     },
                                     onPermissionRequired = { pendingRequest ->
@@ -4116,7 +4114,7 @@ private fun LocalNavigationContent(
                                             writePermissionLauncher.launch(intentSenderRequest)
                                         } catch (e: Exception) {
                                             android.widget.Toast.makeText(context, R.string.localnavigation_permission_required_to_modify, android.widget.Toast.LENGTH_SHORT).show()
-                                            pendingMetadataEditCompleteCallback?.invoke(false)
+                                            pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.failed_to_request_permission, e.message.orEmpty()))
                                             pendingMetadataEditCompleteCallback = null
                                         }
                                     }
@@ -4377,11 +4375,10 @@ private fun LocalNavigationContent(
                                         if (fileWriteSucceeded) {
                                             android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, android.widget.Toast.LENGTH_SHORT).show()
                                         }
-                                        onComplete(true)
+                                        onComplete(if (fileWriteSucceeded) null else context.getString(R.string.metadata_library_only))
                                     },
                                     onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                        onComplete(false)
+                                        onComplete(errorMessage)
                                     },
                                     onPermissionRequired = { pendingRequest ->
                                         try {
@@ -4391,7 +4388,7 @@ private fun LocalNavigationContent(
                                             writePermissionLauncher.launch(intentSenderRequest)
                                         } catch (e: Exception) {
                                             android.widget.Toast.makeText(context, R.string.localnavigation_permission_required_to_modify, android.widget.Toast.LENGTH_SHORT).show()
-                                            onComplete(false)
+                                            onComplete(context.getString(R.string.failed_to_request_permission, e.message.orEmpty()))
                                         }
                                     }
                                 )

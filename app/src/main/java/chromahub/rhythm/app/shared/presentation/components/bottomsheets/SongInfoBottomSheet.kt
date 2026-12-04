@@ -51,6 +51,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,7 +198,7 @@ fun SongInfoBottomSheet(
     song: Song?,
     onDismiss: () -> Unit,
     appSettings: AppSettings,
-    onEditSong: ((title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, composer: String?, discNumber: Int, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onEditSong: ((title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, composer: String?, discNumber: Int, onComplete: (error: String?) -> Unit) -> Unit)? = null,
     onShowLyricsEditor: (() -> Unit)? = null,
     sheetState: SheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
     isStreamingMode: Boolean = false,
@@ -512,21 +513,6 @@ fun SongInfoBottomSheet(
                 if (startInEditMode) onDismiss()
             },
             onSave = { title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, composer: String?, discNumber: Int, onComplete ->
-                currentSong = currentSong?.copy(
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    genre = genre,
-                    year = year,
-                    trackNumber = trackNumber,
-                    artworkUri = when {
-                        removeArtwork -> null
-                        artworkUri != null -> artworkUri
-                        else -> currentSong?.artworkUri
-                    },
-                    albumArtist = albumArtist,
-                    discNumber = discNumber
-                )
                 onEditSong?.invoke(
                     title,
                     artist,
@@ -539,9 +525,24 @@ fun SongInfoBottomSheet(
                     albumArtist,
                     composer,
                     discNumber
-                ) { success ->
-                    onComplete(success)
-                    if (success) {
+                ) { error ->
+                    onComplete(error)
+                    if (error == null) {
+                        currentSong = currentSong?.copy(
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            genre = genre,
+                            year = year,
+                            trackNumber = trackNumber,
+                            artworkUri = when {
+                                removeArtwork -> null
+                                artworkUri != null -> artworkUri
+                                else -> currentSong?.artworkUri
+                            },
+                            albumArtist = albumArtist,
+                            discNumber = discNumber
+                        )
                         showEditSheet = false
                     }
                 }
@@ -1474,7 +1475,7 @@ private fun EditSongSheet(
         albumArtist: String?,
         composer: String?,
         discNumber: Int,
-        onComplete: (success: Boolean) -> Unit
+        onComplete: (error: String?) -> Unit
     ) -> Unit,
     onShowLyricsEditor: (() -> Unit)? = null,
     songArtShape: androidx.compose.ui.graphics.Shape
@@ -1514,6 +1515,15 @@ private fun EditSongSheet(
     val haptics = LocalHapticFeedback.current
     var showWarningDialog by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var saveError by rememberSaveable(song.id) { mutableStateOf<String?>(null) }
+    saveError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { saveError = null },
+            title = { Text(stringResource(R.string.metadata_save_problem)) },
+            text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(message) } },
+            confirmButton = { TextButton(onClick = { saveError = null }) { Text(stringResource(R.string.ui_ok)) } }
+        )
+    }
     var isFetchingOnlineArt by remember(song.id) { mutableStateOf(false) }
     var artworkFetchJob by remember(song.id) { mutableStateOf<Job?>(null) }
     var artworkRequestGeneration by remember(song.id) { mutableIntStateOf(0) }
@@ -1628,11 +1638,9 @@ private fun EditSongSheet(
             albumArtist.trim(),
             composer.trim(),
             discInt
-        ) { success ->
+        ) { error ->
             isSaving = false
-            if (success) {
-                onDismiss()
-            }
+            if (error == null) onDismiss() else saveError = error
         }
     }
 
@@ -1643,11 +1651,7 @@ private fun EditSongSheet(
             proceedWithSave()
         } else {
             isSaving = false
-            Toast.makeText(
-                context, 
-                "Storage permission is required to edit audio file metadata", 
-                Toast.LENGTH_LONG
-            ).show()
+            saveError = context.getString(R.string.metadata_write_permission_needed)
         }
     }
     
@@ -1659,11 +1663,7 @@ private fun EditSongSheet(
             proceedWithSave()
         } else {
             isSaving = false
-            Toast.makeText(
-                context,
-                "Media permissions are required to edit audio file metadata",
-                Toast.LENGTH_LONG
-            ).show()
+            saveError = context.getString(R.string.metadata_write_permission_needed)
         }
     }
     

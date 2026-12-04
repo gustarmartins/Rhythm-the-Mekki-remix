@@ -3033,4 +3033,9 @@
         <item quantity="one">Queued %d song</item>
         <item quantity="other">Queued %d songs</item>
     </plurals>
+    <string name="metadata_shared_file_unavailable">Rhythm could not open an editable library copy of this file. Save it to a shared music folder, refresh the library, and open the track from Rhythm to edit its tags.</string>
+    <string name="metadata_unsupported_tag_format">Rhythm cannot edit tags in .%1$s files.</string>
+    <string name="metadata_save_problem">Song information could not be saved to the file</string>
+    <string name="metadata_write_permission_needed">Allow access to the audio file, then save your changes again.</string>
+    <string name="metadata_library_only">Your changes were applied in Rhythm. The audio file still has its original tags.</string>
 </resources>

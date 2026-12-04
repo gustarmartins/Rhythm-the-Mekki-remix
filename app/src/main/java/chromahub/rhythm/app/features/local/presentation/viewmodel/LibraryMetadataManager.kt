@@ -78,10 +78,22 @@ class LibraryMetadataManager(
         onPermissionRequired: ((PendingWriteRequest) -> Unit)? = null
     ) {
         scope.launch {
+            var writeTarget = song
             var playbackState: Pair<Long, Boolean>? = null
             try {
                 val appContext = context.applicationContext
 
+                val editTarget = if (song.uri.authority == android.provider.MediaStore.AUTHORITY) {
+                    song
+                } else {
+                    withContext(Dispatchers.IO) { MediaUtils.findSongInMediaStore(appContext, song.uri) }
+                }
+                if (editTarget == null) {
+                    onError(appContext.getString(R.string.metadata_shared_file_unavailable))
+                    return@launch
+                }
+
+                writeTarget = editTarget
                 val tempArtworkUri = if (artworkUri != null) {
                     if (artworkUri.scheme == "http" || artworkUri.scheme == "https") {
                         try {
@@ -124,21 +136,12 @@ class LibraryMetadataManager(
                     }
                 } else null
 
-                // Early format check — unsupported formats cannot be tag-edited
-                val fileExtension = run {
-                    val projection = arrayOf(android.provider.MediaStore.Audio.Media.DATA)
-                    appContext.contentResolver.query(song.uri, projection, null, null, null)
-                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                        ?.substringAfterLast('.', "")
-                        ?.lowercase()
-                        ?: song.uri.lastPathSegment?.substringAfterLast('.', "") ?: ""
+                val fileExtension = withContext(Dispatchers.IO) {
+                    MediaUtils.resolveFilePathFromUri(appContext, editTarget.uri)
+                        ?.substringAfterLast('.', "")?.lowercase().orEmpty()
                 }
                 if (fileExtension.isNotEmpty() && !MediaUtils.isSupportedByJaudiotagger(fileExtension)) {
-                    withContext(Dispatchers.Main) {
-                        val msg = ".$fileExtension files are not supported for metadata editing. Supported: MP3, FLAC, OGG, WAV, M4A, WMA"
-                        Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
-                        onError(msg)
-                    }
+                    onError(appContext.getString(R.string.metadata_unsupported_tag_format, fileExtension))
                     return@launch
                 }
 
@@ -157,7 +160,7 @@ class LibraryMetadataManager(
                 val success = withContext(Dispatchers.IO) {
                     MediaUtils.updateSongMetadata(
                         context = appContext,
-                        song = song,
+                        song = editTarget,
                         newTitle = title,
                         newArtist = artist,
                         newAlbum = album,
@@ -230,7 +233,7 @@ class LibraryMetadataManager(
                             val pendingRequest = withContext(Dispatchers.IO) {
                                 MediaUtils.createWriteRequestForSong(
                                     context = appContext,
-                                    song = song,
+                                    song = editTarget,
                                     newTitle = title,
                                     newArtist = artist,
                                     newAlbum = album,
@@ -312,7 +315,7 @@ class LibraryMetadataManager(
                     val pendingRequest = withContext(Dispatchers.IO) {
                         MediaUtils.createWriteRequestForSong(
                             context = appContext,
-                            song = song,
+                            song = writeTarget,
                             newTitle = title,
                             newArtist = artist,
                             newAlbum = album,

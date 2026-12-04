@@ -204,16 +204,7 @@ class ExternalPlaybackActivity : ComponentActivity() {
         try {
             Log.d(TAG, "playExternalFile: Starting, URI=$uri")
 
-            // Check if file exists in MediaStore
-            val existingSong = MediaUtils.findSongInMediaStore(this@ExternalPlaybackActivity, uri)
-
-            val targetSong = if (existingSong != null) {
-                Log.d(TAG, "Found existing song in MediaStore: ${existingSong.title}")
-                existingSong
-            } else {
-                Log.d(TAG, "Extracting metadata from external file")
-                MediaUtils.extractMetadataFromUri(this@ExternalPlaybackActivity, uri)
-            }
+            val targetSong = MediaUtils.extractMetadataFromUri(this@ExternalPlaybackActivity, uri)
 
             Log.d(TAG, "Resolved external song: title=${targetSong.title}, artist=${targetSong.artist}, uri=${targetSong.uri}")
 

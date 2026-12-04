@@ -279,7 +279,7 @@ fun PlayerScreen(
         var showLyricsView by remember { mutableStateOf(false) }
         var showArtistChooserSheet by remember { mutableStateOf(false) }
         var candidateArtists by remember { mutableStateOf<List<Artist>>(emptyList()) }
-        var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+        var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((String?) -> Unit)?>(null) }
 
         val playbackSpeed by musicViewModel.playbackSpeed.collectAsState()
         val playbackPitch by musicViewModel.playbackPitch.collectAsState()
@@ -339,12 +339,11 @@ fun PlayerScreen(
                     musicViewModel.completeMetadataWriteAfterPermission(
                         onSuccess = {
                             Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                            pendingMetadataEditCompleteCallback?.invoke(true)
+                            pendingMetadataEditCompleteCallback?.invoke(null)
                             pendingMetadataEditCompleteCallback = null
                         },
                         onError = { errorMessage ->
-                            Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                            pendingMetadataEditCompleteCallback?.invoke(false)
+                            pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
                             pendingMetadataEditCompleteCallback = null
                         }
                     )
@@ -354,7 +353,7 @@ fun PlayerScreen(
                     musicViewModel.cancelPendingBatchMetadataWrite()
                 } else {
                     musicViewModel.cancelPendingMetadataWrite()
-                    pendingMetadataEditCompleteCallback?.invoke(false)
+                    pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.metadata_write_permission_needed))
                     pendingMetadataEditCompleteCallback = null
                 }
                 Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
@@ -625,12 +624,11 @@ fun PlayerScreen(
                                 if (fileWriteSucceeded) {
                                     Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
                                 }
-                                pendingMetadataEditCompleteCallback?.invoke(true)
+                                pendingMetadataEditCompleteCallback?.invoke(if (fileWriteSucceeded) null else context.getString(R.string.metadata_library_only))
                                 pendingMetadataEditCompleteCallback = null
                             },
                             onError = { errorMessage ->
-                                Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
+                                pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
                                 pendingMetadataEditCompleteCallback = null
                             },
                             onPermissionRequired = { pendingRequest ->
@@ -642,14 +640,13 @@ fun PlayerScreen(
                                 } catch (e: Exception) {
                                     Toast.makeText(context, context.getString(R.string.failed_to_request_permission, e.message ?: ""), Toast.LENGTH_LONG).show()
                                     musicViewModel.cancelPendingMetadataWrite()
-                                    pendingMetadataEditCompleteCallback?.invoke(false)
+                                    pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.failed_to_request_permission, e.message.orEmpty()))
                                     pendingMetadataEditCompleteCallback = null
                                 }
                             }
                         )
                     } catch (e: Exception) {
-                        Toast.makeText(context, context.getString(R.string.unexpected_error, e.message ?: ""), Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
+                        pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.unexpected_error, e.message.orEmpty()))
                         pendingMetadataEditCompleteCallback = null
                         android.util.Log.w("PlayerScreen", "Metadata update failed for song: ${song.title}", e)
                     }

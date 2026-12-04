@@ -175,7 +175,7 @@ fun UniversalSearchScreen(
     var isSongInfoStreaming by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
-    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((String?) -> Unit)?>(null) }
 
     val writePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -184,18 +184,17 @@ fun UniversalSearchScreen(
             localViewModel.completeMetadataWriteAfterPermission(
                 onSuccess = {
                     Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    pendingMetadataEditCompleteCallback?.invoke(true)
+                    pendingMetadataEditCompleteCallback?.invoke(null)
                     pendingMetadataEditCompleteCallback = null
                 },
                 onError = { errorMessage ->
-                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    pendingMetadataEditCompleteCallback?.invoke(false)
+                    pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
                     pendingMetadataEditCompleteCallback = null
                 }
             )
         } else {
             localViewModel.cancelPendingMetadataWrite()
-            pendingMetadataEditCompleteCallback?.invoke(false)
+            pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.metadata_write_permission_needed))
             pendingMetadataEditCompleteCallback = null
             Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
         }
@@ -1688,12 +1687,11 @@ fun UniversalSearchScreen(
                                 if (fileWriteSucceeded) {
                                     Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
                                 }
-                                pendingMetadataEditCompleteCallback?.invoke(true)
+                                pendingMetadataEditCompleteCallback?.invoke(if (fileWriteSucceeded) null else context.getString(R.string.metadata_library_only))
                                 pendingMetadataEditCompleteCallback = null
                             },
                             onError = { errorMessage ->
-                                Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
+                                pendingMetadataEditCompleteCallback?.invoke(errorMessage) ?: Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
                                 pendingMetadataEditCompleteCallback = null
                             },
                             onPermissionRequired = { pendingRequest ->
@@ -1705,7 +1703,7 @@ fun UniversalSearchScreen(
                                 } catch (e: Exception) {
                                     Toast.makeText(context, context.getString(R.string.failed_to_request_permission, e.message ?: ""), Toast.LENGTH_LONG).show()
                                     localViewModel.cancelPendingMetadataWrite()
-                                    pendingMetadataEditCompleteCallback?.invoke(false)
+                                    pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.failed_to_request_permission, e.message.orEmpty()))
                                     pendingMetadataEditCompleteCallback = null
                                 }
                             }
@@ -1713,7 +1711,7 @@ fun UniversalSearchScreen(
                     } catch (e: Exception) {
                         Toast.makeText(context, context.getString(R.string.unexpected_error, e.message ?: ""), Toast.LENGTH_LONG).show()
                         android.util.Log.w("UniversalSearchScreen", "Metadata update failed for song: ${selectedSongForInfo!!.title}", e)
-                        pendingMetadataEditCompleteCallback?.invoke(false)
+                        pendingMetadataEditCompleteCallback?.invoke(context.getString(R.string.failed_to_request_permission, e.message.orEmpty()))
                         pendingMetadataEditCompleteCallback = null
                     }
                 },
