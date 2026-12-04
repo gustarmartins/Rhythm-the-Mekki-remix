@@ -100,6 +100,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.room.withTransaction
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import chromahub.rhythm.app.infrastructure.service.queuePlaybackStartIndex
 import chromahub.rhythm.app.infrastructure.service.QueueEntryCommand
 import chromahub.rhythm.app.infrastructure.service.PlayNextCommand
 import androidx.media3.session.SessionResult
@@ -5712,7 +5713,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             enableShuffle = resolvedShuffle,
             startIndex = validStartIndex,
             sourceLabel = sourceLabel,
-            pinStartIndex = resolvedShuffle && validStartIndex > 0,
+            // A normal Play tap selects this occurrence even with inherited shuffle.
+            pinStartIndex = explicitShuffle != true,
             respectQueueRule = false,
             preservePending = resumedFromPlayNext,
             contextAutoAddedFromIndex = if (tail.isNotEmpty()) songs.size else null
@@ -6304,10 +6306,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Build media items on a background thread to avoid blocking the main thread
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val shouldPinStart = pinStartIndex || (enableShuffle == true && validStartIndex > 0)
                 val finalSongs = songs
-                val finalStartIndex = if (enableShuffle == true && !shouldPinStart && songs.size > 1)
-                    kotlin.random.Random.nextInt(songs.size) else validStartIndex
+                val finalStartIndex = queuePlaybackStartIndex(
+                    finalSongs.size, validStartIndex, shuffle = enableShuffle == true,
+                    pinStartIndex = pinStartIndex, continuationStart = contextAutoAddedFromIndex,
+                )
 
                 // Create all media items on background thread
                 val mediaItems = finalSongs.mapIndexed { index, song ->
