@@ -233,7 +233,7 @@ fun UniversalSearchScreen(
             // Let separate words match different metadata fields (for example,
             // "Twice Brave" can match artist="Twice" and title="Brave").
             val queryTerms = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            localSongs.filter {
+            val matches = localSongs.filter {
                 queryTerms.all { term ->
                     it.title.contains(term, ignoreCase = true) ||
                             it.artist.contains(term, ignoreCase = true) ||
@@ -242,6 +242,7 @@ fun UniversalSearchScreen(
                             GenreUtils.matchesGenreQuery(it.genre, term)
                 }
             }
+            rankSongTitles(matches, query) { it.title }
         }
     }
     val matchedLocalAlbums = remember(query, fullLocalAlbums, filterAlbums) {
@@ -264,7 +265,9 @@ fun UniversalSearchScreen(
         else localPlaylists.filter { it.name.contains(query, true) }
     }
 
-    val matchedStreamingSongs = if (canSearchStreaming && filterSongs) streamingResults.songs else emptyList()
+    val matchedStreamingSongs = remember(canSearchStreaming, filterSongs, streamingResults.songs, query) {
+        if (canSearchStreaming && filterSongs) rankSongTitles(streamingResults.songs, query) { it.title } else emptyList()
+    }
     val matchedStreamingAlbums = if (canSearchStreaming && filterAlbums) streamingResults.albums else emptyList()
     val matchedStreamingArtists = if (canSearchStreaming && filterArtists) streamingResults.artists else emptyList()
     val matchedStreamingPlaylists = if (canSearchStreaming && filterPlaylists) streamingResults.playlists else emptyList()
@@ -702,7 +705,7 @@ fun UniversalSearchScreen(
                                     }
                                 }
                             } else {
-                                val allSongs = buildList {
+                                val previewSongs = buildList {
                                     matchedLocalSongs.take(3).forEach { song ->
                                         add(SongSearchItem("LOCAL", song.title, "${song.artist} • ${song.album}", song.artworkUri, song) {
                                             if (query.isNotBlank()) localViewModel.addSearchQuery(query)
@@ -716,6 +719,7 @@ fun UniversalSearchScreen(
                                         })
                                     }
                                 }
+                                val allSongs = rankSongTitles(previewSongs, query) { it.title }
 
                                 if (allSongs.isNotEmpty()) {
                                     item(key = "songs_group") {
@@ -952,7 +956,7 @@ fun UniversalSearchScreen(
                                 }
                             }
                         } else {
-                            val allSongs = buildList {
+                            val previewSongs = buildList {
                                 matchedLocalSongs.take(3).forEach { song ->
                                     add(SongSearchItem("LOCAL", song.title, "${song.artist} • ${song.album}", song.artworkUri, song) {
                                         if (query.isNotBlank()) localViewModel.addSearchQuery(query)
@@ -966,6 +970,7 @@ fun UniversalSearchScreen(
                                     })
                                 }
                             }
+                            val allSongs = rankSongTitles(previewSongs, query) { it.title }
 
                             if (allSongs.isNotEmpty()) {
                                 item(key = "songs_group") {
@@ -1455,6 +1460,7 @@ fun UniversalSearchScreen(
             )
         ) {
             UniversalAllSongsPage(
+                query = query,
                 listState = searchSession.allSongs,
                 localSongs = matchedLocalSongs,
                 streamingSongs = matchedStreamingSongs,
@@ -2050,6 +2056,7 @@ private fun SearchGridCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UniversalAllSongsPage(
+    query: String,
     localSongs: List<Song>,
     streamingSongs: List<StreamingSong>,
     onBack: () -> Unit,
@@ -2060,9 +2067,18 @@ fun UniversalAllSongsPage(
     listState: LazyListState = rememberLazyListState()
 ) {
     val context = LocalContext.current
-    val allSongs = buildList {
-        localSongs.forEach { add(it to "LOCAL") }
-        streamingSongs.forEach { add(it to "STREAMING") }
+    val allSongs = remember(localSongs, streamingSongs, query) {
+        val combined = buildList {
+            localSongs.forEach { add(it to "LOCAL") }
+            streamingSongs.forEach { add(it to "STREAMING") }
+        }
+        rankSongTitles(combined, query) { (song, _) ->
+            when (song) {
+                is Song -> song.title
+                is StreamingSong -> song.title
+                else -> ""
+            }
+        }
     }
 
     val miniPlayerBottomPadding = LocalMiniPlayerPadding.current.calculateBottomPadding()
