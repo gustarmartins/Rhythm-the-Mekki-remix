@@ -1038,22 +1038,23 @@ class RhythmPlayerEngine(
 
         val isSkipSilenceEnabled = !isOffloadEnforced && appSettings.skipSilenceEnabled.value
 
-        val isOffloadSupported = appSettings.isAudioOffloadActive.value && jamesLibrary.selection.value.active == null &&
-            (!isCrossfadeEnabled && !isEqualizerEnabled && !isReplayGainEnabled &&
-             !isBassBoostEnabled && !isVirtualizerEnabled && !isMonoAudioEnabled &&
-             !isPlaybackRateModified && !isSkipSilenceEnabled)
+        val isOffloadSupported = isAudioOffloadEligible(
+            audioOffloadActive = appSettings.isAudioOffloadActive.value,
+            hasActiveJamesPreset = jamesLibrary.selection.value.active != null,
+            crossfadeEnabled = isCrossfadeEnabled,
+            equalizerEnabled = isEqualizerEnabled,
+            replayGainEnabled = isReplayGainEnabled,
+            bassBoostEnabled = isBassBoostEnabled,
+            virtualizerEnabled = isVirtualizerEnabled,
+            monoAudioEnabled = isMonoAudioEnabled,
+            playbackRateModified = isPlaybackRateModified,
+            skipSilenceEnabled = isSkipSilenceEnabled
+        )
 
-        val audioOffloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-            .setAudioOffloadMode(
-                if (isOffloadSupported) {
-                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                } else {
-                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-                }
-            )
-            .setIsSpeedChangeSupportRequired(true)
-            .setIsGaplessSupportRequired(appSettings.gaplessPlayback.value)
-            .build()
+        val audioOffloadPreferences = buildAudioOffloadPreferences(
+            offloadEligible = isOffloadSupported,
+            gaplessPlayback = appSettings.gaplessPlayback.value
+        )
 
         return baseParameters.buildUpon()
             .setAudioOffloadPreferences(audioOffloadPreferences)

@@ -28,3 +28,14 @@ internal fun <T> bluetoothDisplayProfileValue(
 internal fun bluetoothDisplayCompatibilityEnabled(
     device: BluetoothDisplayDevice?, profiles: Map<String, Boolean>, legacyDefault: Boolean
 ): Boolean = device != null && bluetoothDisplayProfileValue(device, profiles, legacyDefault)
+
+/**
+ * Android 16+ (SDK 36+) car AVRCP bridges need a real same-item metadata replacement when a
+ * Bluetooth display compatibility profile is active. Headphones, speakers, and other outputs
+ * keep the lightweight forwarding path so Notification / Now Bar lyrics update without
+ * ExoPlayer item-replacement churn.
+ */
+internal fun shouldUseForwardingBluetoothMetadata(
+    sdkInt: Int,
+    bluetoothDisplayCompatibilityEnabled: Boolean
+): Boolean = sdkInt < 36 || !bluetoothDisplayCompatibilityEnabled
