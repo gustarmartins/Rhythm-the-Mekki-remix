@@ -7,6 +7,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.foundation.background
 import chromahub.rhythm.app.shared.presentation.components.player.MiniPlayerProgressBackground
+import chromahub.rhythm.app.features.local.presentation.screens.HomeScreen
+import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
+import chromahub.rhythm.app.shared.data.model.Album
+import chromahub.rhythm.app.shared.data.model.Song
 import android.app.ActivityOptions
 import android.content.Intent
 import androidx.activity.ComponentActivity
@@ -221,6 +225,73 @@ class PlaybackRegressionAndroidTest {
         assertEquals(0, engine!!.getAudioSessionId())
     }
 
+    private fun silentTrack(): java.io.File {
+        val file = java.io.File.createTempFile("playback-regression-", ".wav", context.cacheDir)
+        val bytes = java.nio.ByteBuffer.allocate(44 + 48000 * 30 * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bytes.put("RIFF".toByteArray()).putInt(bytes.capacity() - 8).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(48000).putInt(96000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(bytes.capacity() - 44)
+        file.writeBytes(bytes.array())
+        return file
+    }
+
+    @Test fun homeCarouselPlaySendsAlbumChoiceToNavigationOwner() {
+        val settings = AppSettings.getInstance(context)
+        val savedRule = settings.listQueueActionBehavior.value
+        val savedSections = settings.homeSectionOrder.value
+        val savedPersistence = settings.queuePersistenceEnabled.value
+        val file = silentTrack()
+        val albumSong = Song(
+            id = "carousel-song", title = "Carousel song", artist = "Fixture", album = "Carousel album",
+            albumId = "carousel", duration = 30000, uri = android.net.Uri.fromFile(file)
+        )
+        val album = Album(id = "carousel", title = albumSong.album, artist = albumSong.artist, songs = listOf(albumSong))
+        val existing = albumSong.copy(id = "existing-song", title = "Existing song")
+        val store = androidx.lifecycle.ViewModelStore()
+        val owner = main {
+            settings.setQueuePersistenceEnabled(false)
+            settings.setListQueueActionBehavior("ask")
+            settings.setHomeSectionOrder(listOf("DISCOVER"))
+            MusicViewModel(context.applicationContext as android.app.Application).also { store.put("navigation", it) }
+        }
+        try {
+            compose.waitUntil(15000) { owner.serviceConnected.value }
+            main { owner.playQueue(listOf(existing), respectQueueRule = false) }
+            compose.waitUntil(15000) { owner.currentQueue.value.songs.any { it.id == existing.id } }
+            main {
+                // The activity supplies a different default ViewModelStoreOwner, just as a
+                // Home navigation entry does. The list dialog observes the explicit owner.
+                host!!.setContent {
+                    MaterialTheme {
+                        HomeScreen(
+                            musicViewModel = owner, songs = listOf(albumSong), albums = listOf(album),
+                            artists = emptyList(), recentlyPlayed = emptyList(), currentSong = existing,
+                            isPlaying = true, onSongClick = {}, onAlbumClick = {}, onArtistClick = {},
+                            onPlayPause = {}, onPlayerClick = {}, onViewAllSongs = {},
+                            onViewAllAlbums = {}, onViewAllArtists = {}
+                        )
+                    }
+                }
+            }
+            val play = hasText(context.getString(chromahub.rhythm.app.R.string.action_play)) and hasClickAction()
+            compose.waitUntil(15000) { compose.onAllNodes(play).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(play).performClick()
+            compose.waitUntil(10000) { owner.queueListActionRequest.value != null }
+            assertEquals(listOf(albumSong.id), owner.queueListActionRequest.value!!.songs.map { it.id })
+            main { owner.handleQueueListActionChoice("replace") }
+            compose.waitUntil(15000) { owner.currentSong.value?.id == albumSong.id && owner.isPlaying.value }
+        } finally {
+            main {
+                owner.stopMusic()
+                store.clear()
+                settings.setHomeSectionOrder(savedSections)
+                settings.setListQueueActionBehavior(savedRule)
+                settings.setQueuePersistenceEnabled(savedPersistence)
+            }
+            file.delete()
+        }
+    }
+
     @Test fun reopeningUiPreservesPlayingRateAndSpeakerSessionLyrics() {
         val settings = main { AppSettings.getInstance(context) }
         val savedDefault = settings.useDefaultPlaybackSpeed.value
@@ -228,12 +299,7 @@ class PlaybackRegressionAndroidTest {
         val savedLyrics = settings.bluetoothLyricsEnabled.value
         val savedQueue = settings.queuePersistenceEnabled.value
         val savedClose = settings.stopPlaybackOnAppClose.value
-        val file = java.io.File(context.cacheDir, "playback-rate-regression.wav")
-        val bytes = java.nio.ByteBuffer.allocate(44 + 48000 * 30 * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        bytes.put("RIFF".toByteArray()).putInt(bytes.capacity() - 8).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(48000).putInt(96000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(bytes.capacity() - 44)
-        file.writeBytes(bytes.array())
+        val file = silentTrack()
         val store = androidx.lifecycle.ViewModelStore()
         var controller: androidx.media3.session.MediaController? = null
         try {
