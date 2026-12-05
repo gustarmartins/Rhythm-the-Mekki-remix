@@ -1679,6 +1679,7 @@ private fun ModernScrollableContent(
                                         ModernAlbumCard(
                                             album = album,
                                             onClick = { onAlbumClick(album) },
+                                            onPlayClick = musicViewModel::playAlbum,
                                             widthSizeClass = widthSizeClass,
                                             heightSizeClass = heightSizeClass
                                         )
@@ -1732,6 +1733,7 @@ private fun ModernScrollableContent(
                                         ModernAlbumCard(
                                             album = album,
                                             onClick = { onAlbumClick(album) },
+                                            onPlayClick = musicViewModel::playAlbum,
                                             widthSizeClass = widthSizeClass,
                                             heightSizeClass = heightSizeClass
                                         )
@@ -1808,6 +1810,7 @@ private fun ModernScrollableContent(
                         ModernFeaturedSection(
                             albums = currentFeaturedAlbums,
                             onAlbumClick = onAlbumClick,
+                            onPlayAlbum = musicViewModel::playAlbum,
                             showAlbumName = discoverShowAlbumName,
                             showArtistName = discoverShowArtistName,
                             showYear = discoverShowYear,
@@ -1871,6 +1874,7 @@ private fun ModernScrollableContent(
                                         ModernFeaturedSection(
                                             albums = currentFeaturedAlbums,
                                             onAlbumClick = onAlbumClick,
+                                            onPlayAlbum = musicViewModel::playAlbum,
                                             showAlbumName = discoverShowAlbumName,
                                             showArtistName = discoverShowArtistName,
                                             showYear = discoverShowYear,
@@ -2220,11 +2224,10 @@ private fun ModernFeaturedSection(
     showGradient: Boolean = true,
     widthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
     heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
-    onPlayAlbum: ((Album) -> Unit)? = null
+    onPlayAlbum: (Album) -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val viewModel = viewModel<chromahub.rhythm.app.viewmodel.MusicViewModel>()
 
     val screenWidth = windowScreenWidthDp().dp
     val isTablet = widthSizeClass != WindowWidthSizeClass.Compact
@@ -2360,7 +2363,7 @@ private fun ModernFeaturedSection(
                                     Button(
                                         onClick = {
                                             HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                                            if (onPlayAlbum != null) onPlayAlbum(album) else viewModel.playAlbum(album)
+                                            onPlayAlbum(album)
                                         },
                                         shape = RoundedCornerShape(percent = 50),
                                         colors = ButtonDefaults.buttonColors(
@@ -2501,7 +2504,7 @@ private fun ModernFeaturedSection(
                                 Button(
                                     onClick = {
                                         HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                                        if (onPlayAlbum != null) onPlayAlbum(album) else viewModel.playAlbum(album)
+                                        onPlayAlbum(album)
                                     },
                                     shape = RoundedCornerShape(percent = 50),
                                     colors = ButtonDefaults.buttonColors(
@@ -2687,12 +2690,10 @@ private fun ModernAlbumCard(
     onClick: (Album) -> Unit,
     widthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
     heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
-    onPlayClick: ((Album) -> Unit)? = null
+    onPlayClick: (Album) -> Unit
 ) {
     val context = LocalContext.current
-    val viewModel = viewModel<chromahub.rhythm.app.viewmodel.MusicViewModel>()
     val haptic = LocalHapticFeedback.current
-    val handlePlayClick = onPlayClick ?: { albumToPlay -> viewModel.playAlbum(albumToPlay) }
 
     val (cardWidth, cardHeight) = when (widthSizeClass) {
         WindowWidthSizeClass.Compact -> when (heightSizeClass) {
@@ -2756,7 +2757,7 @@ private fun ModernAlbumCard(
                     ExpressiveFilledIconButton(
                         onClick = {
                             HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                            handlePlayClick(album)
+                            onPlayClick(album)
                         },
                         modifier = Modifier.size(
                             when (widthSizeClass) {
