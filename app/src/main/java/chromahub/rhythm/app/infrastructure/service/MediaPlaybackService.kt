@@ -72,6 +72,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import chromahub.rhythm.app.util.BluetoothMetadataRateLimiter
 import chromahub.rhythm.app.util.BluetoothLyricsFormatter
+import chromahub.rhythm.app.util.shouldUseForwardingBluetoothMetadata
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.LyricsRomanizationPolicy
 import chromahub.rhythm.app.util.LyricsTranslationPolicy
@@ -1455,16 +1456,43 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         serviceScope.launch {
+            var previousLegacyCarMode: Boolean? = null
+            var previousMetadataForwarding: Boolean? = null
             kotlinx.coroutines.flow.combine(
                 appSettings.bluetoothLyricsEnabled,
                 appSettings.bluetoothLyricsLegacyCarModeEnabled,
                 appSettings.bluetoothDisplayCompatibilityProfiles,
                 appSettings.currentBluetoothDisplayDevice
             ) { bluetoothLyricsEnabled, _, _, device ->
-                bluetoothLyricsEnabled && appSettings.effectiveBluetoothDisplayCompatibility(device)
-            }.collect { legacyQueueEnabled ->
+                Triple(
+                    bluetoothLyricsEnabled,
+                    bluetoothLyricsEnabled && appSettings.effectiveBluetoothDisplayCompatibility(device),
+                    device
+                )
+            }.collect { (lyricsEnabled, legacyQueueEnabled, device) ->
+                val forwardingPath = useForwardingBluetoothMetadata()
                 if (::player.isInitialized) {
                     if (legacyQueueEnabled) collapseQueueForBtLyrics() else restoreQueueFromBtVirtual()
+                    val pathChanged = previousMetadataForwarding != null && previousMetadataForwarding != forwardingPath
+                    if (!lyricsEnabled || pathChanged) {
+                        val currentSong = serviceBtCanonicalSong
+                            ?.takeIf { it.id == player.currentMediaItem?.mediaId }
+                            ?: player.currentMediaItem?.let(::convertMediaItemToSong)
+                        currentSong?.let { restoreServiceBtMetadata(it) }
+                        lastServiceBtLyricLine = null
+                        bluetoothMetadataRateLimiter.reset()
+                    }
+                    reconcileMediaDisplayLyricsLoop()
+                }
+                if (previousLegacyCarMode != legacyQueueEnabled || previousMetadataForwarding != forwardingPath) {
+                    Log.i(
+                        TAG,
+                        "Bluetooth display mode updated: device=${device?.name ?: "none"}, " +
+                            "lyricsEnabled=$lyricsEnabled, legacyCar=$legacyQueueEnabled, " +
+                            "metadataPath=${if (forwardingPath) "forwarding" else "replace"}"
+                    )
+                    previousLegacyCarMode = legacyQueueEnabled
+                    previousMetadataForwarding = forwardingPath
                 }
                 refreshNotificationControllerQueueExposure()
             }
@@ -5062,16 +5090,29 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun reconcileMediaDisplayLyricsLoop() {
-        if (::player.isInitialized && player.isPlaying) startBluetoothLyricsLoop()
+        val lyricsWanted = !::appSettings.isInitialized ||
+            appSettings.bluetoothLyricsEnabled.value ||
+            lastServiceBtAppliedSongId != null
+        if (::player.isInitialized && player.isPlaying && lyricsWanted) startBluetoothLyricsLoop()
         else stopBluetoothLyricsLoop()
     }
 
     /**
-     * Android 16's legacy MediaSession -> AVRCP bridge is more reliable when it observes a real
-     * same-item metadata replacement. Older releases keep the listener-only path that is already
-     * proven on HyperOS/Android 14. The replacement is metadata-only and preserves playback.
+     * Android 16+ (SDK 36+) car AVRCP bridges need a real same-item metadata replacement when
+     * Bluetooth display compatibility is enabled for the active device (e.g. Citroën head unit).
+     * Headphones, speakers, and other non-compatibility outputs keep the lightweight forwarding
+     * path so Notification / Now Bar lyrics update without ExoPlayer item-replacement churn.
      */
-    private fun useForwardingBluetoothMetadata(): Boolean = Build.VERSION.SDK_INT < 36
+    private fun useForwardingBluetoothMetadata(): Boolean {
+        val compatibilityEnabled = ::appSettings.isInitialized &&
+            appSettings.effectiveBluetoothDisplayCompatibility(
+                appSettings.currentBluetoothDisplayDevice.value
+            )
+        return shouldUseForwardingBluetoothMetadata(
+            sdkInt = Build.VERSION.SDK_INT,
+            bluetoothDisplayCompatibilityEnabled = compatibilityEnabled
+        )
+    }
     private var bluetoothLyricsLoopJob: kotlinx.coroutines.Job? = null
     private var lastServiceBtLyricLine: String? = null
     private var lastServiceBtLyricSongId: String? = null
@@ -5448,9 +5489,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
         Log.i(
             TAG,
-                "Bluetooth lyric publish: mediaId=${song.id}, positionMs=$playbackPositionMs, " +
+            "Bluetooth lyric publish: mediaId=${song.id}, positionMs=$playbackPositionMs, " +
                 "offsetMs=$offsetMs, source=$currentLyricsSource, " +
                 "mode=${profile.textMode}, " +
+                "path=${if (useForwardingBluetoothMetadata()) "forwarding" else "replace"}, " +
+                "device=${appSettings.currentBluetoothDisplayDevice.value?.name ?: "none"}, " +
                 "intervalMs=${profile.metadataUpdateIntervalMs}, " +
                 "minChunkHoldMs=${profile.minChunkHoldMs}, " +
                 "line=${line.orEmpty()}"
@@ -5523,6 +5566,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (useForwardingBluetoothMetadata() && forwarding != null) {
                 forwarding.injectLyricMetadata(title, merged, song.id)
             } else {
+                // Ensure any prior forwarding-only override from a headphone session does not
+                // shadow the replaced item metadata when switching to a car AVRCP device.
+                forwarding?.clearLyricMetadata()
                 val updated = current.mediaMetadata.buildUpon()
                     .setTitle(title)
                     .setArtist(merged)
@@ -5543,11 +5589,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun restoreServiceBtMetadata(song: Song) {
         try {
             val forwarding = player as? RhythmForwardingPlayer
-            if (useForwardingBluetoothMetadata() && forwarding != null) {
-                forwarding.clearLyricMetadata()
-                lastServiceBtAppliedSongId = null
-                return
-            }
+            // Always clear forwarding override first so switching between car (replace) and
+            // headphone (forwarding) paths never leaves stale metadata on either layer.
+            forwarding?.clearLyricMetadata()
             val idx = player.currentMediaItemIndex
             if (idx < 0 || idx >= player.mediaItemCount) return
             val current = player.getMediaItemAt(idx)

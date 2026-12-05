@@ -40,4 +40,22 @@ class BluetoothDisplayDeviceTest {
         assertEquals(BluetoothDisplayDevice.from(null, " Stereo ").key,
             BluetoothDisplayDevice.from("02:00:00:00:00:00", "Stereo").key)
     }
+    @Test fun android16And17UseReplaceOnlyForCarCompatibilityDevices() {
+        val compat = mapOf(car.key to true)
+        val carCompat = bluetoothDisplayCompatibilityEnabled(car, compat, false)
+        val qcyCompat = bluetoothDisplayCompatibilityEnabled(headphones, compat, false)
+        val speakerCompat = bluetoothDisplayCompatibilityEnabled(null, compat, false)
+
+        // Android 16 (SDK 36) and Android 17 (SDK 37): car uses replace, headphones/speaker use forwarding
+        assertFalse(shouldUseForwardingBluetoothMetadata(sdkInt = 36, bluetoothDisplayCompatibilityEnabled = carCompat))
+        assertFalse(shouldUseForwardingBluetoothMetadata(sdkInt = 37, bluetoothDisplayCompatibilityEnabled = carCompat))
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 36, bluetoothDisplayCompatibilityEnabled = qcyCompat))
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 37, bluetoothDisplayCompatibilityEnabled = qcyCompat))
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 36, bluetoothDisplayCompatibilityEnabled = speakerCompat))
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 37, bluetoothDisplayCompatibilityEnabled = speakerCompat))
+
+        // Older Android (< 36) always keeps lightweight forwarding
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 34, bluetoothDisplayCompatibilityEnabled = carCompat))
+        assertTrue(shouldUseForwardingBluetoothMetadata(sdkInt = 35, bluetoothDisplayCompatibilityEnabled = carCompat))
+    }
 }
