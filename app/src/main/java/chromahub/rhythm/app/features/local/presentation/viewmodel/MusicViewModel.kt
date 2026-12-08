@@ -5822,29 +5822,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playSongFromSearch(song: Song, searchContextSongs: List<Song>) {
         if (enqueueSelectionIfRequested(listOf(song))) return
-        val contextSongs = if (searchContextSongs.isNotEmpty()) searchContextSongs else _songs.value
-        val startIndex = contextSongs.indexOfFirst { it.id == song.id }
+        val startIndex = searchContextSongs.indexOfFirst { it.id == song.id }
 
         Log.d(
             TAG,
-            "Playing song from search: ${song.title}, contextSize=${contextSongs.size}, startIndex=$startIndex"
+            "Playing song from search: ${song.title}, contextSize=${searchContextSongs.size}, startIndex=$startIndex"
         )
 
-        if (startIndex >= 0) {
-            playQueueWithUserRule(
-                songs = contextSongs,
-                startIndex = startIndex,
-                sourceLabel = "Search",
-                listPlayback = false
-            )
-        } else {
-            playQueueWithUserRule(
-                songs = listOf(song),
-                startIndex = 0,
-                sourceLabel = "Search",
-                listPlayback = false
-            )
-        }
+        playQueueWithUserRule(
+            songs = if (startIndex >= 0) searchContextSongs else listOf(song),
+            startIndex = startIndex.coerceAtLeast(0),
+            sourceLabel = "Search",
+            listPlayback = false
+        )
     }
 
     /**

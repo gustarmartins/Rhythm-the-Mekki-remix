@@ -2163,8 +2163,8 @@ private fun LocalNavigationContent(
                         chromahub.rhythm.app.shared.presentation.screens.UniversalSearchScreen(
                             localViewModel = viewModel,
                             streamingViewModel = streamingMusicViewModel,
-                            onLocalSongClick = { song ->
-                                viewModel.playSongFromSearch(song, songs)
+                            onLocalSongClick = { song, results ->
+                                viewModel.playSongFromSearch(song, results)
                                 navController.navigate(Screen.Player.route)
                             },
                             onLocalAlbumClick = { album ->

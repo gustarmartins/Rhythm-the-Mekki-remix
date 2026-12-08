@@ -25,3 +25,21 @@ The Home/Last.fm/wavy changes from Nightly 8701 are retained. Compilation, JVM
 regressions and both signed release builds run in the normal cloud workflow.
 Installation, real output-route behavior and physical Bluetooth/car acceptance
 remain separate from those automated checks.
+
+## December 8 queue review
+
+Fork Nightly 10601 (`e8d5eff6`) and upstream Nightly 1419 (`bdabe0c7`) share
+merge base `ef16e7bd`. The default branches have 191 upstream-only and 186
+fork-only commits. A trial merge against the 10601 release tree produced 70
+conflicting paths. [Compared revisions](https://github.com/gustarmartins/Rhythm-the-Mekki-remix/compare/e8d5eff63ca1f26b4868016c864c7ef5213831ab...bdabe0c7d89fac5735a4926ad31a0414d5d39f19)
+
+| Change | Decision | Queue behavior |
+|---|---|---|
+| Filtered search and genre playback | Port | Search rows, the expanded results list and overflow Play pass the ordered local matches. A stale result falls back to the tapped song. The fork's queue-action preference still handles the request. [Upstream change](https://github.com/cromaguy/Rhythm/commit/fc21482c217b48d25ec620c1e345838bf21b2032) |
+| Infinite shuffle | Skip | The fork already fills the tail from its service-owned library cycle, after pending requests. A second writer in the ViewModel would compete with that order. [Upstream change](https://github.com/cromaguy/Rhythm/commit/fc36727ef17315fc9f84e19cba0612a430e6340a) |
+| Crossfade scheduling | Consider a selective timing port | The full patch depends on upstream timeline, scheduling and AutoMix helpers. The fork identifies duplicate occurrences by token and maintains a virtual Bluetooth queue. Any timing port needs tests across both shuffle engines and duplicate transitions. [Upstream change](https://github.com/cromaguy/Rhythm/commit/3bd83508ae703f78fed7c0f4489ee40483e0cf63) |
+| Duplicate finder | Optional library feature | Title, artist and duration can suggest copies for inspection. Album, playlist and FIFO playback retain explicitly selected occurrences. [Upstream change](https://github.com/cromaguy/Rhythm/commit/0b309d84284b657ddd5d50079a67019ceaf4dff7) |
+
+The Library Shuffle opener was a fork regression in the list-replacement path.
+The repair keeps the explicit Shuffle action distinct from an individual song
+selection that inherits shuffle. [Introducing fork change](https://github.com/gustarmartins/Rhythm-the-Mekki-remix/commit/262338df1af)
