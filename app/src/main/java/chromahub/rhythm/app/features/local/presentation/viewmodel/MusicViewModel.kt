@@ -100,6 +100,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.room.withTransaction
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import chromahub.rhythm.app.infrastructure.service.ListSelectionShuffle
 import chromahub.rhythm.app.infrastructure.service.queuePlaybackStartIndex
 import chromahub.rhythm.app.infrastructure.service.QueueEntryCommand
 import chromahub.rhythm.app.infrastructure.service.PlayNextCommand
@@ -5706,18 +5707,40 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         }
         val finalSongs = songs + tail
-        val resolvedShuffle = explicitShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
-
-        playQueue(
+        replaceListQueue(
             songs = finalSongs,
-            enableShuffle = resolvedShuffle,
             startIndex = validStartIndex,
             sourceLabel = sourceLabel,
-            // A normal Play tap selects this occurrence even with inherited shuffle.
-            pinStartIndex = explicitShuffle != true,
-            respectQueueRule = false,
+            listPlayback = true,
+            explicitShuffle = explicitShuffle,
             preservePending = resumedFromPlayNext,
-            contextAutoAddedFromIndex = if (tail.isNotEmpty()) songs.size else null
+            continuationStart = if (tail.isNotEmpty()) songs.size else null
+        )
+    }
+
+    private fun replaceListQueue(
+        songs: List<Song>,
+        startIndex: Int,
+        sourceLabel: String?,
+        listPlayback: Boolean,
+        explicitShuffle: Boolean?,
+        preservePending: Boolean = false,
+        continuationStart: Int? = null
+    ) {
+        val shuffle = ListSelectionShuffle(
+            listPlayback = listPlayback,
+            explicitShuffle = explicitShuffle,
+            inheritedShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
+        )
+        playQueue(
+            songs = songs,
+            enableShuffle = shuffle.enabled,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            pinStartIndex = shuffle.pinStartIndex,
+            respectQueueRule = false,
+            preservePending = preservePending,
+            contextAutoAddedFromIndex = continuationStart
         )
     }
 
@@ -6153,19 +6176,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
             (mediaController?.mediaItemCount ?: 0) > 0
         val queueRule = appSettings.listQueueActionBehavior.value
-        val resolvedShuffle = enableShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
 
         val resumeSelection = queueRule == "play_next" && mediaController?.let {
             appSettings.shouldResumeOnSongSelection(it.isPlaying, it.playWhenReady)
         } == true
         if (!hasExistingQueue || queueRule == "replace" || resumeSelection) {
-            playQueue(
-                songs = songs,
-                enableShuffle = resolvedShuffle,
-                startIndex = startIndex,
-                sourceLabel = sourceLabel,
-                pinStartIndex = resolvedShuffle,
-                respectQueueRule = false,
+            replaceListQueue(
+                songs, startIndex, sourceLabel, listPlayback, enableShuffle,
                 preservePending = resumeSelection
             )
             return
@@ -6200,17 +6217,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         listPlayback: Boolean = true,
         enableShuffle: Boolean? = null
     ) {
-        val resolvedShuffle = enableShuffle ?: (appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value)
         val validStart = startIndex.coerceIn(0, songs.lastIndex)
         when (action) {
-            "replace" -> playQueue(
-                songs = songs,
-                enableShuffle = resolvedShuffle,
-                startIndex = validStart,
-                sourceLabel = sourceLabel,
-                pinStartIndex = resolvedShuffle,
-                respectQueueRule = false
-            )
             "play_next" -> {
                 if (listPlayback && songs.size > 1) {
                     val ordered = if (enableShuffle == true) songs.shuffled() else songs.drop(validStart)
@@ -6224,15 +6232,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 insertQueueListAndPlay(ordered, if (listPlayback && enableShuffle == true) 0 else validStart, insertAfterCurrent = false)
             }
             else -> {
-                Log.w(TAG, "Unknown list queue action '$action', falling back to replace")
-                playQueue(
-                    songs = songs,
-                    enableShuffle = resolvedShuffle,
-                    startIndex = validStart,
-                    sourceLabel = sourceLabel,
-                    pinStartIndex = resolvedShuffle,
-                    respectQueueRule = false
-                )
+                if (action != "replace") {
+                    Log.w(TAG, "Unknown list queue action '$action', falling back to replace")
+                }
+                replaceListQueue(songs, validStart, sourceLabel, listPlayback, enableShuffle)
             }
         }
     }

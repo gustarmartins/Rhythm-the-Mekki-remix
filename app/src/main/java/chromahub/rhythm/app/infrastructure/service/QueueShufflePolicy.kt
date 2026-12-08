@@ -3,6 +3,12 @@ package chromahub.rhythm.app.infrastructure.service
 
 import kotlin.random.Random
 
+/** The Shuffle action chooses an opener. Regular Play and row taps select an occurrence. */
+internal class ListSelectionShuffle(listPlayback: Boolean, explicitShuffle: Boolean?, inheritedShuffle: Boolean) {
+    val enabled = explicitShuffle ?: inheritedShuffle
+    val pinStartIndex = !listPlayback || explicitShuffle != true
+}
+
 /** Only the selected collection is eligible to start a new queue. */
 internal fun queuePlaybackStartIndex(
     queueSize: Int,

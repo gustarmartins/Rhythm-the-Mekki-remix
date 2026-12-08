@@ -7,6 +7,33 @@ import org.junit.Test
 
 class QueueShufflePolicyTest {
     @Test
+    fun explicitLibraryShuffleCanStartAtEverySelectedOccurrence() {
+        for (inherited in listOf(false, true)) {
+            val shuffle = ListSelectionShuffle(listPlayback = true, explicitShuffle = true, inheritedShuffle = inherited)
+            assertTrue(shuffle.enabled)
+            val starts = (1..100).map { seed ->
+                queuePlaybackStartIndex(50, 0, shuffle.enabled, shuffle.pinStartIndex, 3, Random(seed))
+            }.toSet()
+            assertEquals(setOf(0, 1, 2), starts)
+            assertEquals(0, queuePlaybackStartIndex(50, 0, shuffle.enabled, shuffle.pinStartIndex, 1))
+        }
+    }
+
+    @Test
+    fun rowTapAndRegularListPlayKeepTheRequestedOccurrence() {
+        for (listPlayback in listOf(true, false)) {
+            for (explicit in listOf(null, false, true)) {
+                if (listPlayback && explicit == true) continue
+                val shuffle = ListSelectionShuffle(listPlayback, explicit, inheritedShuffle = true)
+                assertEquals(explicit ?: true, shuffle.enabled)
+                for (index in listOf(0, 3)) {
+                    assertEquals(index, queuePlaybackStartIndex(50, index, shuffle.enabled, shuffle.pinStartIndex, 8, Random(2)))
+                }
+            }
+        }
+    }
+
+    @Test
     fun albumPlayStartsFirstTrackWithInheritedShuffleAndLibraryContinuation() {
         for (seed in 1..50) {
             assertEquals(0, queuePlaybackStartIndex(50, 0, true, true, 1, Random(seed)))

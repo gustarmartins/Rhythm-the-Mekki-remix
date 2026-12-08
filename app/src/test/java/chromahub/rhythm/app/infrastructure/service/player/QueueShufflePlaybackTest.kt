@@ -37,6 +37,32 @@ class QueueShufflePlaybackTest {
     private fun apply(player: ExoPlayer, order: List<String>, enabled: Boolean, native: Boolean) =
         applyQueueShuffleOrder(player, order, enabled, native) { player.setShuffleOrder(RhythmShuffleOrder(it)) }
 
+    @Test fun freshCollectionShuffleStartsTheChosenOccurrenceOnBothEngines() {
+        val items = listOf(item("first-copy", "same"), item("second-copy", "same"), item("third"), item("auto-tail"))
+        val tokens = items.map(::token)
+        val shuffle = ListSelectionShuffle(listPlayback = true, explicitShuffle = true, inheritedShuffle = false)
+        for (native in listOf(false, true)) {
+            val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+            try {
+                val openers = mutableSetOf<String>()
+                for (seed in 1..20) {
+                    val start = queuePlaybackStartIndex(items.size, 0, shuffle.enabled, shuffle.pinStartIndex, 3, Random(seed))
+                    player.setMediaItems(items, start, 0L)
+                    val plan = planQueueShuffle(tokens, start, emptyList(), tokens, true, Random(seed), freshSelection = true)
+                    apply(player, plan.order, true, native)
+                    val order = traversal(player)
+                    assertEquals(tokens[start], token(player.currentMediaItem!!))
+                    assertEquals(tokens[start], order.first())
+                    assertEquals(order[1], token(player.getMediaItemAt(player.nextMediaItemIndex)))
+                    assertEquals(tokens.size, order.size)
+                    assertEquals(tokens.toSet(), order.toSet())
+                    openers += order.first()
+                }
+                assertEquals(tokens.take(3).toSet(), openers)
+            } finally { player.release() }
+        }
+    }
+
     @Test fun largeQueueShuffleAndUnshuffleRetainActualCurrentMediaSourceAndRequests() {
         for (native in listOf(false, true)) {
             val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()

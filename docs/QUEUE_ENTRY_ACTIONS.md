@@ -25,6 +25,12 @@ app-only session command. Display indexes and song IDs are never edit targets.
 
 ## Shuffle and saved requests
 
+Library, album and playlist Shuffle choose the opening occurrence at random from
+the selected collection. Auto-added continuation tracks are excluded from that
+draw. Regular Play and individual row taps start at the selected occurrence,
+including when shuffle is inherited. Choosing Replace in the list-action dialog
+uses the same rules.
+
 Shuffle is a service-owned operation for app controls, media controllers and
 notification actions. It keeps the played prefix and current occurrence, then
 the unplayed FIFO requests, and randomizes only the remaining context. Disabling
