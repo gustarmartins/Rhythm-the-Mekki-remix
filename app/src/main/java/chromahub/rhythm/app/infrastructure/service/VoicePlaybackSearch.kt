@@ -10,6 +10,7 @@ import java.util.Locale
 internal enum class VoiceFocus { ANY, SONG, ARTIST, ALBUM, PLAYLIST, GENRE }
 
 private val accents = Regex("\\p{M}+")
+private val artistSeparator = Regex(" (?:by|de|do|da|dos|das) ", RegexOption.IGNORE_CASE)
 private val separators = Regex("[^\\p{L}\\p{N}]+")
 internal fun voiceKey(value: String): String =
     Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
@@ -77,12 +78,23 @@ internal suspend fun VoiceSearch.localMatches(
             (albumKey.isEmpty() || voiceKey(it.album) == albumKey)
     }
     val order = compareBy<SongEntity>({ it.album }, { it.discNumber }, { it.trackNumber }, { it.title })
-    fun tracks(): List<SongEntity> {
-        val whole = candidates.voiceMatch(name) { it.title }
-        if (whole != null) return listOf(whole)
-        val by = splitVoiceArtist(name) ?: return emptyList()
-        return listOfNotNull(candidates.filter { voiceKey(it.artist) == voiceKey(by.second) }
-            .voiceMatch(by.first) { it.title })
+    fun tracks(partial: Boolean): List<SongEntity> {
+        val key = voiceKey(name)
+        if (key.isEmpty()) return emptyList()
+        val exact = candidates.firstOrNull { voiceKey(it.title) == key }
+            ?: candidates.firstOrNull {
+                val title = voiceKey(it.title)
+                val performer = voiceKey(it.artist)
+                "$title $performer" == key || "$performer $title" == key
+            }
+        if (exact != null) return listOf(exact)
+        val by = splitVoiceArtist(name)
+        if (by != null) {
+            val match = candidates.filter { voiceKey(it.artist) == voiceKey(by.second) }
+                .voiceMatch(by.first) { it.title }
+            if (match != null) return listOf(match)
+        }
+        return if (partial) listOfNotNull(candidates.voiceMatch(name) { it.title }) else emptyList()
     }
     fun albumTracks(): List<SongEntity> {
         val first = candidates.voiceMatch(name) { it.album } ?: return emptyList()
@@ -99,17 +111,17 @@ internal suspend fun VoiceSearch.localMatches(
         return candidates.filter { voiceKey(it.genre.orEmpty()) == voiceKey(first.genre.orEmpty()) }.sortedWith(order)
     }
     return when (focus) {
-        VoiceFocus.SONG -> tracks()
+        VoiceFocus.SONG -> tracks(partial = true)
         VoiceFocus.ARTIST -> artistTracks()
         VoiceFocus.ALBUM -> albumTracks()
         VoiceFocus.PLAYLIST -> playlist(name)
         VoiceFocus.GENRE -> genreTracks()
-        VoiceFocus.ANY -> tracks().ifEmpty { artistTracks() }.ifEmpty { albumTracks() }
-            .ifEmpty { playlist(name) }.ifEmpty { genreTracks() }
+        VoiceFocus.ANY -> tracks(partial = false).ifEmpty { artistTracks() }.ifEmpty { albumTracks() }
+            .ifEmpty { playlist(name) }.ifEmpty { genreTracks() }.ifEmpty { tracks(partial = true) }
     }
 }
 
 internal fun splitVoiceArtist(text: String): Pair<String, String>? {
-    val index = text.lastIndexOf(" by ", ignoreCase = true)
-    return if (index > 0 && index + 4 < text.length) text.take(index) to text.drop(index + 4) else null
+    val separator = artistSeparator.findAll(text).lastOrNull() ?: return null
+    return text.substring(0, separator.range.first) to text.substring(separator.range.last + 1)
 }

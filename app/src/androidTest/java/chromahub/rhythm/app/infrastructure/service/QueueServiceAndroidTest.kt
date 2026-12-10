@@ -148,6 +148,12 @@ class QueueServiceAndroidTest {
                 assertFalse(main { controller.playWhenReady })
                 assertEquals(before, snapshot(controller).getStringArrayList(QueueEntryCommand.TOKENS))
             } finally { platform.unregisterCallback(listener) }
+            main { controller.clearMediaItems() }
+            await("Queue cleared before generic play") { controller.mediaItemCount == 0 }
+            controls.play()
+            await("Plain play can start music without a saved queue") {
+                controller.currentMediaItem != null && controller.isPlaying
+            }
         } finally {
             main {
                 if (connected.isDone) browser.disconnect()

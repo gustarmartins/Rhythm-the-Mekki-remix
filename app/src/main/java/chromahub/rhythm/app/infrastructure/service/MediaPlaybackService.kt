@@ -3259,6 +3259,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         songs.map { it.toSessionItem() }
     }
 
+    private fun applySavedPlaybackModes() {
+        player.shuffleModeEnabled = appSettings.shuffleModePersistence.value && appSettings.savedShuffleState.value
+        player.repeatMode = if (appSettings.repeatModePersistence.value) {
+            when (appSettings.savedRepeatMode.value) {
+                Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
+                else -> Player.REPEAT_MODE_OFF
+            }
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+    }
+
     private fun promoteBeforePlayback() {
         if (!foregroundPromotion.shouldAttemptBeforePlayback(
                 playWhenReady = player.playWhenReady,
@@ -4252,24 +4265,23 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val job = serviceScope.launch {
                 try {
                     check(!isForPlayback || appSettings.rhythmGuardTimeoutUntilMs.value <= System.currentTimeMillis())
-                    val saved = savedPlaybackForResumption() ?: error("No saved playback to resume")
-                    check(!isForPlayback || (generation == transportGeneration && player.mediaItemCount == 0)) {
+                    val mode = appSettings.appMode.value
+                    val provider = appSettings.streamingService.value
+                    val saved = if (mode != "STREAMING") savedPlaybackForResumption() else null
+                    // Android also sends plain play() for "play music". A passive System UI
+                    // resumption preview must never query a server or invent a queue.
+                    val selection = saved ?: if (isForPlayback) {
+                        val items = searchVoiceCatalog(VoiceSearch(VoiceFocus.ANY, ""))
+                        check(items.isNotEmpty()) { "No music available to play" }
+                        MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
+                    } else error("No saved playback to preview")
+                    check(!isForPlayback || (generation == transportGeneration && player.mediaItemCount == 0 &&
+                        mode == appSettings.appMode.value && provider == appSettings.streamingService.value)) {
                         "Playback changed while restoring"
                     }
-                    if (isForPlayback) {
-                        player.shuffleModeEnabled = appSettings.shuffleModePersistence.value && appSettings.savedShuffleState.value
-                        player.repeatMode = if (appSettings.repeatModePersistence.value) {
-                            when (appSettings.savedRepeatMode.value) {
-                                Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
-                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ALL
-                                else -> Player.REPEAT_MODE_OFF
-                            }
-                        } else {
-                            Player.REPEAT_MODE_OFF
-                        }
-                    }
-                    Log.i("RhythmPlayback", "Saved playback requested by ${controller.packageName}; play=$isForPlayback items=${saved.mediaItems.size}")
-                    result.set(saved)
+                    if (isForPlayback && saved != null) applySavedPlaybackModes()
+                    Log.i("RhythmPlayback", "Saved playback requested by ${controller.packageName}; play=$isForPlayback items=${selection.mediaItems.size}")
+                    result.set(selection)
                 } catch (e: Exception) {
                     result.setException(e)
                 }
@@ -4725,25 +4737,26 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return voiceResult(mediaSession, controller) {
                 val mode = appSettings.appMode.value
                 val provider = appSettings.streamingService.value
+                val saved = if (search.resume && player.currentMediaItem == null && mode != "STREAMING")
+                    savedPlaybackForResumption() else null
                 val selection = when {
                     search.resume && player.currentMediaItem != null ->
                         MediaSession.MediaItemsWithStartPosition(listOf(keepVoiceQueue), 0, 0L)
+                    saved != null -> saved
                     else -> {
-                        val saved = if (search.resume && mode != "STREAMING") savedPlaybackForResumption() else null
-                        saved ?: run {
-                            val items = searchVoiceCatalog(search).toMutableList()
-                            val first = items.firstOrNull() ?: throw NoSuchElementException()
-                            val metadata = first.mediaMetadata.buildUpon().setExtras(Bundle().apply {
-                                putBoolean(PlayNextCommand.PRESERVE_PENDING, true)
-                            }).build()
-                            items[0] = first.buildUpon().setMediaMetadata(metadata).build()
-                            MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
-                        }
+                        val items = searchVoiceCatalog(search).toMutableList()
+                        val first = items.firstOrNull() ?: throw NoSuchElementException()
+                        val metadata = first.mediaMetadata.buildUpon().setExtras(Bundle().apply {
+                            putBoolean(PlayNextCommand.PRESERVE_PENDING, true)
+                        }).build()
+                        items[0] = first.buildUpon().setMediaMetadata(metadata).build()
+                        MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
                     }
                 }
                 if (generation != transportGeneration || mode != appSettings.appMode.value ||
                     (mode == "STREAMING" && provider != appSettings.streamingService.value))
                     throw CancellationException("Playback changed during voice search")
+                if (saved != null) applySavedPlaybackModes()
                 selection
             }
         }

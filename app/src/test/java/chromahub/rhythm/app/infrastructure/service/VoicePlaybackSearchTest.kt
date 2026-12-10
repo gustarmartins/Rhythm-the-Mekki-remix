@@ -19,6 +19,8 @@ class VoicePlaybackSearchTest {
     @Test fun songByArtistResolvesAccentsAndExactTitles() {
         assertEquals(listOf("1"), ids(VoiceSearch(VoiceFocus.SONG, "agua", artist = "Lia")))
         assertEquals(listOf("1"), ids(VoiceSearch(VoiceFocus.ANY, "agua by Lia")))
+        assertEquals(listOf("1"), ids(VoiceSearch(VoiceFocus.ANY, "água da Lia")))
+        assertEquals(listOf("1"), ids(VoiceSearch(VoiceFocus.ANY, "Lia agua")))
         assertEquals(emptyList<String>(), ids(VoiceSearch(VoiceFocus.SONG, "agua", artist = "nobody")))
     }
     @Test fun albumsUseDiscAndTrackAndPlaylistsKeepTheirOccurrences() {
