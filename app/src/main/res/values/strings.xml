@@ -3038,4 +3038,8 @@
     <string name="metadata_save_problem">Song information could not be saved to the file</string>
     <string name="metadata_write_permission_needed">Allow access to the audio file, then save your changes again.</string>
     <string name="metadata_library_only">Your changes were applied in Rhythm. The audio file still has its original tags.</string>
+    <string name="voice_play">Play by voice</string>
+    <string name="voice_play_prompt">Say a song and artist</string>
+    <string name="voice_play_unavailable">Voice input is unavailable. Type your search instead.</string>
+    <string name="play_in_rhythm">Play in Rhythm</string>
 </resources>

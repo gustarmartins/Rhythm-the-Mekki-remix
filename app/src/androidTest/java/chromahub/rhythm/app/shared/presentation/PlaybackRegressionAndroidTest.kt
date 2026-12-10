@@ -11,6 +11,14 @@ import chromahub.rhythm.app.features.local.presentation.screens.HomeScreen
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
 import chromahub.rhythm.app.shared.data.model.Album
 import chromahub.rhythm.app.shared.data.model.Song
+import android.app.Activity
+import android.speech.RecognizerIntent
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
+import chromahub.rhythm.app.shared.presentation.screens.PlayByVoiceButton
 import android.app.ActivityOptions
 import android.content.Intent
 import androidx.activity.ComponentActivity
@@ -51,6 +59,35 @@ class PlaybackRegressionAndroidTest {
         var result: Result<T>? = null
         instrumentation.runOnMainSync { result = runCatching(block) }
         return result!!.getOrThrow()
+    }
+
+    @Test fun playByVoiceOnlySubmitsTheSuccessfulSystemSpeechResult() {
+        val spoken = "Santana The Game of Love"
+        var accepted = false
+        val requests = mutableListOf<String>()
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                    input: I, options: ActivityOptionsCompat?) {
+                    val recognizer = contract.createIntent(context, input)
+                    assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, recognizer.action)
+                    val result = Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(spoken))
+                    dispatchResult(requestCode, if (accepted) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+                }
+            }
+        }
+        main {
+            host!!.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                    PlayByVoiceButton { requests.add(it) }
+                }
+            }
+        }
+        val button = compose.onNodeWithContentDescription(context.getString(chromahub.rhythm.app.R.string.voice_play))
+        button.performClick()
+        compose.runOnIdle { assertTrue(requests.isEmpty()); accepted = true }
+        button.performClick()
+        compose.runOnIdle { assertEquals(listOf(spoken), requests) }
     }
 
     @Test fun listeningControlsExposeLyricsAndPreserveChoiceAfterDismissal() {

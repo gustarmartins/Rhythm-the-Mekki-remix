@@ -3220,4 +3220,8 @@
         <item quantity="one">%d pasta autorizada</item>
         <item quantity="other">%d pastas autorizadas</item>
     </plurals>
+    <string name="voice_play">Tocar por voz</string>
+    <string name="voice_play_prompt">Diga o nome da música e do artista</string>
+    <string name="voice_play_unavailable">A entrada de voz está indisponível. Digite sua busca.</string>
+    <string name="play_in_rhythm">Tocar no Rhythm</string>
 </resources>

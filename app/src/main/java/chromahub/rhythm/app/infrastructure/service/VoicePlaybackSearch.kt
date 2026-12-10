@@ -11,6 +11,11 @@ internal enum class VoiceFocus { ANY, SONG, ARTIST, ALBUM, PLAYLIST, GENRE }
 
 private val accents = Regex("\\p{M}+")
 private val artistSeparator = Regex(" (?:by|de|do|da|dos|das) ", RegexOption.IGNORE_CASE)
+private val addressedCommand = Regex(
+    """^(?:play|tocar|toque)\s+(.+?)\s+(?:on|in|no)\s+rhythm[.!?]*$""", RegexOption.IGNORE_CASE
+)
+internal fun addressedVoiceQuery(text: String): String? = addressedCommand.matchEntire(text.trim())?.groupValues?.get(1)
+
 private val separators = Regex("[^\\p{L}\\p{N}]+")
 internal fun voiceKey(value: String): String =
     Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
@@ -50,7 +55,9 @@ internal data class VoiceSearch(val focus: VoiceFocus, val name: String, val art
                 VoiceFocus.GENRE -> genre
                 VoiceFocus.ANY -> ""
             }
-            return VoiceSearch(focus, name.ifBlank { query.trim() }, artist, album)
+            val raw = query.trim()
+            val requestName = name.ifBlank { addressedVoiceQuery(raw) ?: raw }
+            return VoiceSearch(focus, requestName, artist, album)
         }
     }
 }
@@ -67,6 +74,31 @@ internal fun <T> Iterable<T>.voiceMatch(name: String, label: (T) -> String): T? 
     return partial
 }
 
+/** Match an artist and title in either spoken order, including edition suffixes in the tags. */
+internal fun <T> Iterable<T>.voiceTrack(name: String, partialTitle: Boolean,
+    title: (T) -> String, artist: (T) -> String): T? {
+    val key = voiceKey(name)
+    if (key.isEmpty()) return null
+    var exactPair: T? = null
+    var qualified: T? = null
+    var partial: T? = null
+    for (item in this) {
+        val track = voiceKey(title(item))
+        if (track == key) return item
+        val performer = voiceKey(artist(item))
+        val spokenTitle = when {
+            performer.isEmpty() -> ""
+            key.startsWith("$performer ") -> key.removePrefix("$performer ")
+            key.endsWith(" $performer") -> key.removeSuffix(" $performer")
+            else -> ""
+        }
+        if (spokenTitle.isNotEmpty() && track == spokenTitle && exactPair == null) exactPair = item
+        if (spokenTitle.isNotEmpty() && " $track ".contains(" $spokenTitle ") && qualified == null) qualified = item
+        if (partialTitle && partial == null && " $track ".contains(" $key ")) partial = item
+    }
+    return exactPair ?: qualified ?: partial
+}
+
 internal suspend fun VoiceSearch.localMatches(
     rows: List<SongEntity>, playlist: suspend (String) -> List<SongEntity>
 ): List<SongEntity> {
@@ -79,15 +111,9 @@ internal suspend fun VoiceSearch.localMatches(
     }
     val order = compareBy<SongEntity>({ it.album }, { it.discNumber }, { it.trackNumber }, { it.title })
     fun tracks(partial: Boolean): List<SongEntity> {
-        val key = voiceKey(name)
-        if (key.isEmpty()) return emptyList()
-        val exact = candidates.firstOrNull { voiceKey(it.title) == key }
-            ?: candidates.firstOrNull {
-                val title = voiceKey(it.title)
-                val performer = voiceKey(it.artist)
-                "$title $performer" == key || "$performer $title" == key
-            }
-        if (exact != null) return listOf(exact)
+        candidates.voiceTrack(name, partialTitle = false, SongEntity::title, SongEntity::artist)?.let {
+            return listOf(it)
+        }
         val by = splitVoiceArtist(name)
         if (by != null) {
             val match = candidates.filter { voiceKey(it.artist) == voiceKey(by.second) }

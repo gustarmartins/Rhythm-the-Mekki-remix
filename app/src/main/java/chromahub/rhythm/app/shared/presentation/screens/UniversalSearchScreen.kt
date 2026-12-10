@@ -20,6 +20,12 @@ import chromahub.rhythm.app.shared.presentation.components.common.rememberExpres
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapeTarget
 import chromahub.rhythm.app.shared.presentation.components.common.M3CircularLoader
 
+import android.app.Activity
+import android.app.SearchManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import chromahub.rhythm.app.activities.startVoicePlayback
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -110,6 +116,30 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import chromahub.rhythm.app.util.windowScreenWidthDp
 import chromahub.rhythm.app.util.windowScreenHeightDp
+
+@Composable
+internal fun PlayByVoiceButton(onRecognized: (String) -> Unit) {
+    val context = LocalContext.current
+    val voiceInput = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }?.trim()
+            if (spoken != null) onRecognized(spoken)
+        }
+    }
+    IconButton(onClick = {
+        val recognizer = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, context.getString(R.string.voice_play_prompt))
+        try {
+            voiceInput.launch(recognizer)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.voice_play_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }) {
+        Icon(MaterialSymbolIcon("mic"), contentDescription = stringResource(R.string.voice_play))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1265,7 +1295,13 @@ fun UniversalSearchScreen(
                                 }
                             }
                         )
-                        if (query.isNotEmpty()) {
+                        if (query.isEmpty()) {
+                            PlayByVoiceButton { spoken ->
+                                query = spoken
+                                focusManager.clearFocus()
+                                startVoicePlayback(context, Intent().putExtra(SearchManager.QUERY, spoken))
+                            }
+                        } else {
                             IconButton(onClick = {
                                 HapticUtils.performHapticFeedback(context, haptics, HapticType.LIGHT)
                                 localViewModel.addSearchQuery(query)

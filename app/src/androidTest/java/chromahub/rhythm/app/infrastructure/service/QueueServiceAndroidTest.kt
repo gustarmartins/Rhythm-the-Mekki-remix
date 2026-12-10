@@ -75,7 +75,7 @@ class QueueServiceAndroidTest {
             .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(size).array()
         wav.outputStream().use { it.write(header); it.write(ByteArray(size)) }
-        val songs = listOf("Medicina", "Brave").mapIndexed { index, title ->
+        val songs = listOf("Medicina (feat. Guest) - Radio Mix", "Brave").mapIndexed { index, title ->
             Song(id = "voice-regression-$index", title = title, artist = "Voice test", album = "Voice album",
                 albumId = "voice-album", uri = Uri.fromFile(wav), duration = 60_000, trackNumber = index + 1)
         }
@@ -101,6 +101,24 @@ class QueueServiceAndroidTest {
             assertNotNull(action.resolveActivity(context.packageManager))
             context.startActivity(action)
             await("Phone voice intent starts the selected recording") {
+                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
+            }
+            main { controller.pause(); controller.clearMediaItems() }
+            await("Queue cleared before testing artist-first speech") { controller.mediaItemCount == 0 }
+            context.startActivity(Intent(action).replaceExtras(Bundle().apply {
+                putString(SearchManager.QUERY, "Play Voice test Medicina on Rhythm.")
+            }))
+            await("Raw speech reaches the tagged edition through the phone playback intent") {
+                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
+            }
+            main { controller.pause(); controller.clearMediaItems() }
+            await("Queue cleared before sharing a transcript") { controller.mediaItemCount == 0 }
+            val shared = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").setPackage(context.packageName)
+                .putExtra(Intent.EXTRA_PROCESS_TEXT, "Play Voice test Medicina on Rhythm.")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            assertNotNull(shared.resolveActivity(context.packageManager))
+            context.startActivity(shared)
+            await("Selecting Play in Rhythm plays the requested recording") {
                 controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
             }
             main {

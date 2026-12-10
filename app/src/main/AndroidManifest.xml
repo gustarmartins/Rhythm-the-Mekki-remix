@@ -258,6 +258,19 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name=".activities.PlayTextInRhythm"
+            android:exported="true"
+            android:targetActivity=".activities.PlayFromSearchActivity"
+            android:label="@string/play_in_rhythm">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- External playback activity for quick audio file playback -->
         <activity
             android:name=".activities.ExternalPlaybackActivity"

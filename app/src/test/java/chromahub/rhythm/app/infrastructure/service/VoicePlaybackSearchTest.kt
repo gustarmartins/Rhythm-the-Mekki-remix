@@ -23,6 +23,20 @@ class VoicePlaybackSearchTest {
         assertEquals(listOf("1"), ids(VoiceSearch(VoiceFocus.ANY, "Lia agua")))
         assertEquals(emptyList<String>(), ids(VoiceSearch(VoiceFocus.SONG, "agua", artist = "nobody")))
     }
+    @Test fun artistAndSpokenTitleMatchTaggedEditionsWithoutCrossingArtists() = runBlocking {
+        val catalog = listOf(
+            row("other", "The Game of Love", "Another artist", 1),
+            row("mix", "The Game of Love (feat. Guest) - Radio Mix", "Santana", 2)
+        )
+        suspend fun result(query: String, rows: List<SongEntity> = catalog) =
+            VoiceSearch.from(query, null).localMatches(rows) { emptyList() }.map { it.id }
+        assertEquals(listOf("mix"), result("Play Santana The Game of Love on Rhythm."))
+        assertEquals(listOf("mix"), result("The Game of Love Santana"))
+        assertEquals(listOf("mix"), result("The Game of Love by Santana"))
+        assertEquals(emptyList<String>(), result("Santana The Game of Lies"))
+        val original = row("original", "The Game of Love", "Santana", 1)
+        assertEquals(listOf("original"), result("Santana The Game of Love", catalog + original))
+    }
     @Test fun albumsUseDiscAndTrackAndPlaylistsKeepTheirOccurrences() {
         assertEquals(listOf("1", "2", "3"), ids(VoiceSearch(VoiceFocus.ALBUM, "stage")))
         assertEquals(listOf("1", "2"), ids(VoiceSearch(VoiceFocus.ARTIST, "lia")))

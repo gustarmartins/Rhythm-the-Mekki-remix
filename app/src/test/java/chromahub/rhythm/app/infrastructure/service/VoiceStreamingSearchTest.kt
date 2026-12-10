@@ -28,13 +28,15 @@ class VoiceStreamingSearchTest {
         }
         val folder = File(context.filesDir, "streaming_downloads").apply { mkdirs() }
         val file = File(folder, "SUBSONIC__voice.wav").apply { writeBytes(byteArrayOf(1)) }
-        val track = StreamingSong("SUBSONIC::voice", "Brave", "Fixture", "Voice album",
+        val track = StreamingSong("SUBSONIC::voice", "Brave (Radio Edit)", "Fixture", "Voice album",
             60000, null, SourceType.SUBSONIC, null, null)
         File(folder, "downloaded_songs.json").writeText(Gson().toJson(listOf(track)))
         val repo = StreamingMusicRepositoryImpl(context)
         val selected = VoiceSearch(VoiceFocus.SONG, "Brave", artist = "Fixture").streamingMatches(repo, offline = true)
         assertEquals(track.id, selected.single().id)
         assertEquals(Uri.fromFile(file), selected.single().uri)
+        val artistFirst = VoiceSearch.from("Play Fixture Brave on Rhythm", null).streamingMatches(repo, offline = true)
+        assertEquals(track.id, artistFirst.single().id)
         assertEquals(emptyList<Any>(), VoiceSearch(VoiceFocus.SONG, "Missing").streamingMatches(repo, offline = true))
     }
 }

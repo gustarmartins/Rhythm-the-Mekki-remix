@@ -174,6 +174,9 @@ class MainActivity : AppCompatActivity() {
         
         // We'll delay intent handling until after initialization
         val startupIntent = intent
+        if (savedInstanceState == null) {
+            startupIntent?.launcherVoiceRequest()?.let { startVoicePlayback(this, it) }
+        }
         
         setContent {
             val useSystemTheme by themeViewModel.useSystemTheme.collectAsState()
@@ -753,8 +756,8 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Handle the new intent
-        handleIntent(intent)
+        val request = intent.launcherVoiceRequest()
+        if (request != null) startVoicePlayback(this, request) else handleIntent(intent)
     }
     
     private fun handleIntent(intent: Intent?) {

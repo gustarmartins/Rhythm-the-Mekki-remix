@@ -17,13 +17,21 @@ internal suspend fun VoiceSearch.streamingMatches(repo: StreamingMusicRepository
             (artistKey.isEmpty() || voiceKey(it.artist) == artistKey) &&
                 (albumKey.isEmpty() || voiceKey(it.album) == albumKey)
         }
-        return listOfNotNull(matches.voiceMatch(title) { it.title })
+        return listOfNotNull(matches.voiceTrack(title, true, StreamingSong::title, StreamingSong::artist))
     }
     suspend fun songs(): List<StreamingSong> {
         val result = tracks(name, artist)
         if (result.isNotEmpty()) return result
-        val by = splitVoiceArtist(name) ?: return emptyList()
-        return tracks(by.first, by.second)
+        val by = splitVoiceArtist(name)
+        if (by != null) return tracks(by.first, by.second)
+        // Some providers only search a single tag. The synced catalog can still
+        // resolve an artist and a partial title spoken together.
+        val catalog = if (offline) repo.getDownloadedSongs().first()
+            else repo.getSongs().first().filterIsInstance<StreamingSong>()
+        val candidates = catalog.filter { it.sourceType == repo.currentService &&
+            (artist.isBlank() || voiceKey(it.artist) == voiceKey(artist)) &&
+            (album.isBlank() || voiceKey(it.album) == voiceKey(album)) }
+        return listOfNotNull(candidates.voiceTrack(name, false, StreamingSong::title, StreamingSong::artist))
     }
     suspend fun albums(): List<StreamingSong> {
         val result = repo.searchAlbums(name).filter { artist.isBlank() || voiceKey(it.artist) == voiceKey(artist) }
