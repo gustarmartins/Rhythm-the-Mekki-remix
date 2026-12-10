@@ -1,7 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package chromahub.rhythm.app.infrastructure.service
 
+import android.app.SearchManager
 import android.content.ComponentName
+import android.content.Intent
+import android.media.browse.MediaBrowser
+import android.provider.MediaStore
+import android.net.Uri
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.database.entity.toEntity
+import chromahub.rhythm.app.shared.data.model.Song
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CompletableFuture
 import android.os.Build
 import android.os.Bundle
 import androidx.media3.common.C
@@ -52,6 +62,105 @@ class QueueServiceAndroidTest {
     }
     private fun snapshot(controller: MediaController) = command(controller, PlayNextCommand.GET_QUEUE,
         Bundle().apply { putInt(PlayNextCommand.LIMIT, 200) })
+
+    @Test fun assistantIntentAndFrameworkControlsResolvePlayPrepareResumeAndMiss() {
+        require(context.packageName.endsWith(".debug"))
+        val settings = AppSettings.getInstance(context)
+        val previousContinuation = settings.continueWithDeviceLibrary.value
+        val previousMode = settings.appMode.value
+        val wav = File.createTempFile("assistant-playback", ".wav", context.cacheDir)
+        val size = 16_000 * 60
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(size).array()
+        wav.outputStream().use { it.write(header); it.write(ByteArray(size)) }
+        val songs = listOf("Medicina", "Brave").mapIndexed { index, title ->
+            Song(id = "voice-regression-$index", title = title, artist = "Voice test", album = "Voice album",
+                albumId = "voice-album", uri = Uri.fromFile(wav), duration = 60_000, trackNumber = index + 1)
+        }
+        val dao = RhythmDatabase.getInstance(context).songDao()
+        val connected = CompletableFuture<android.media.session.MediaController>()
+        lateinit var browser: MediaBrowser
+        val service = ComponentName(context, MediaPlaybackService::class.java)
+        val future = main { MediaController.Builder(context, SessionToken(context, service)).buildAsync() }
+        val controller = future.get(20, TimeUnit.SECONDS)
+        try {
+            main {
+                settings.setContinueWithDeviceLibrary(false)
+                settings.setAppMode("LOCAL")
+                controller.pause()
+                controller.clearMediaItems()
+            }
+            runBlocking { dao.insertAll(songs.map { it.toEntity() }) }
+            val action = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(context.packageName)
+                .putExtra(SearchManager.QUERY, "Medicina by Voice test")
+                .putExtra(MediaStore.EXTRA_MEDIA_TITLE, "Medicina")
+                .putExtra(MediaStore.EXTRA_MEDIA_ARTIST, "Voice test")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            assertNotNull(action.resolveActivity(context.packageManager))
+            context.startActivity(action)
+            await("Phone voice intent starts the selected recording") {
+                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
+            }
+            main {
+                browser = MediaBrowser(context, service, object : MediaBrowser.ConnectionCallback() {
+                    override fun onConnected() {
+                        connected.complete(android.media.session.MediaController(context, browser.sessionToken))
+                    }
+                }, null)
+                browser.connect()
+            }
+            val platform = connected.get(20, TimeUnit.SECONDS)
+            val controls = platform.transportControls
+            controls.pause()
+            await("Assistant pauses") { !controller.playWhenReady }
+            controls.prepareFromSearch("Voice album", Bundle().apply {
+                putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE)
+            })
+            await("Prepare resolves the album in order without starting playback") {
+                controller.mediaItemCount == 2 && controller.getMediaItemAt(1).mediaId == songs[1].id &&
+                    controller.playbackState == Player.STATE_READY && !controller.playWhenReady
+            }
+            controls.skipToNext()
+            await("Skip selects second occurrence") { controller.currentMediaItem?.mediaId == songs[1].id }
+            controls.seekTo(13000)
+            await("Seek reaches position") { controller.currentPosition == 13000L }
+            val before = snapshot(controller).getStringArrayList(QueueEntryCommand.TOKENS)
+            controls.playFromSearch("", null)
+            await("An empty voice request resumes in place") {
+                controller.isPlaying && controller.currentPosition >= 13000L && controller.currentMediaItem?.mediaId == songs[1].id
+            }
+            assertEquals(before, snapshot(controller).getStringArrayList(QueueEntryCommand.TOKENS))
+            controls.pause()
+            await("Paused before missing search") { !controller.playWhenReady }
+            val error = CompletableFuture<String>()
+            val listener = object : android.media.session.MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) {
+                    state?.errorMessage?.let { error.complete(it.toString()) }
+                }
+            }
+            main { platform.registerCallback(listener) }
+            try {
+                controls.playFromSearch("unfindable voice regression recording", null)
+                assertEquals(context.getString(chromahub.rhythm.app.R.string.nav_no_matching_songs),
+                    error.get(20, TimeUnit.SECONDS))
+                assertFalse(main { controller.playWhenReady })
+                assertEquals(before, snapshot(controller).getStringArrayList(QueueEntryCommand.TOKENS))
+            } finally { platform.unregisterCallback(listener) }
+        } finally {
+            main {
+                if (connected.isDone) browser.disconnect()
+                controller.pause()
+                controller.clearMediaItems()
+                controller.release()
+                settings.setContinueWithDeviceLibrary(previousContinuation)
+                settings.setAppMode(previousMode)
+            }
+            runBlocking { dao.deleteByIds(songs.map { it.id }) }
+            wav.delete()
+        }
+    }
 
     @Test fun gaplessPreloadingTracksTheSettingWithoutPausingAutomaticOrManualTraversal() {
         require(context.packageName.endsWith(".debug"))

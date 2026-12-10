@@ -5,6 +5,11 @@
 
 package chromahub.rhythm.app.infrastructure.service
 
+import android.app.SearchManager
+import android.provider.MediaStore
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
+import chromahub.rhythm.app.features.streaming.di.StreamingMusicModule
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.IntentFilter
@@ -2262,6 +2267,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
         
         when (intent?.action) {
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
+                mediaSession?.let { session ->
+                    android.media.session.MediaController(this, session.platformToken).transportControls
+                        .playFromSearch(intent.getStringExtra(SearchManager.QUERY).orEmpty(), intent.extras)
+                }
+            }
             ACTION_UPDATE_SETTINGS -> {
                 Log.d(TAG, "Updating service settings")
                 applyPlayerSettings()
@@ -2709,6 +2720,20 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    private suspend fun playableDeviceLibrary() = withContext(Dispatchers.IO) {
+        val scope = chromahub.rhythm.app.core.domain.scan.MediaScanScope(
+            appSettings.mediaScanMode.value.name, appSettings.allowedFormats.value,
+            appSettings.minimumDuration.value, appSettings.whitelistedFolders.value.toSet(),
+            appSettings.whitelistedSongs.value.toSet(), appSettings.blacklistedFolders.value.toSet(),
+            appSettings.blacklistedSongs.value.toSet(), android.os.Environment.getExternalStorageDirectory().absolutePath)
+        RhythmDatabase.getInstance(applicationContext)
+            .songDao().getAllSongs().filter { row ->
+                scope.includes(row.id, row.path, row.duration) &&
+                    (row.path == null || java.io.File(row.path).isFile) &&
+                    android.net.Uri.parse(row.uri).scheme in listOf("content", "file")
+            }
+    }
+
     private fun maybeContinueWithDeviceLibrary() {
         if (musicAssistantPlayer != null) return
         if (!::player.isInitialized || queueClearedByUser || !appSettings.continueWithDeviceLibrary.value ||
@@ -2722,19 +2747,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         val currentToken = currentItem.mediaMetadata.extras?.getString(PlayNextCommand.ENTRY_TOKEN)
         libraryContinuationJob = serviceScope.launch {
             try {
-                val rows = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val scope = chromahub.rhythm.app.core.domain.scan.MediaScanScope(
-                        appSettings.mediaScanMode.value.name, appSettings.allowedFormats.value,
-                        appSettings.minimumDuration.value, appSettings.whitelistedFolders.value.toSet(),
-                        appSettings.whitelistedSongs.value.toSet(), appSettings.blacklistedFolders.value.toSet(),
-                        appSettings.blacklistedSongs.value.toSet(), android.os.Environment.getExternalStorageDirectory().absolutePath)
-                    chromahub.rhythm.app.features.local.data.database.RhythmDatabase.getInstance(applicationContext)
-                        .songDao().getAllSongs().filter { row ->
-                            scope.includes(row.id, row.path, row.duration) &&
-                                (row.path == null || java.io.File(row.path).isFile) &&
-                                android.net.Uri.parse(row.uri).scheme in listOf("content", "file")
-                        }
-                }
+                val rows = playableDeviceLibrary()
                 val relatedArtists = if (appSettings.lastFmRecommendationsEnabled.value) {
                     // Display metadata may contain Bluetooth lyrics; use the canonical artist.
                     val artist = rows.firstOrNull { it.id == currentItem.mediaId }?.artist
@@ -3213,14 +3226,37 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         if (ids.isEmpty() || index !in ids.indices) return null
         val songs = withContext(Dispatchers.IO) { serviceMusicRepository.getSongsByIds(ids) }
         val restored = restorePlaybackOccurrences(ids, index, position, songs.associateBy { it.id }) ?: return null
-        val items = restored.items.map { song -> MediaItem.Builder()
-            .setMediaId(song.id).setUri(song.uri)
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
-                .setAlbumTitle(song.album).setArtworkUri(song.artworkUri).setDurationMs(song.duration).build())
-            .build() }
+        val items = restored.items.map { it.toSessionItem() }
         return MediaSession.MediaItemsWithStartPosition(
             restoredQueueItems(items, appSettings.savedPlaybackQueueFor(ids), appSettings.shuffleModePersistence.value),
             restored.index, restored.positionMs)
+    }
+
+    private fun Song.toSessionItem(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(uri)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
+            .setAlbumTitle(album).setArtworkUri(artworkUri).setDurationMs(duration).build()).build()
+
+    // Media3 follows a successful play/prepare-from-search with a playlist setter.
+    // For an empty search on a live queue only its subsequent prepare/play should run.
+    // Object identity keeps this in-process marker distinct from any controller-supplied item.
+    private val keepVoiceQueue = MediaItem.Builder().build()
+
+    private suspend fun searchVoiceCatalog(search: VoiceSearch): List<MediaItem> = withContext(Dispatchers.IO) {
+        val songs = if (appSettings.appMode.value == "STREAMING") {
+            search.streamingMatches(StreamingMusicModule.provideStreamingMusicRepository(applicationContext),
+                appSettings.offlineMode.value)
+        } else {
+            val rows = playableDeviceLibrary()
+            search.localMatches(rows) { name ->
+                val dao = RhythmDatabase.getInstance(applicationContext).playlistDao()
+                val match = dao.getAllPlaylists().voiceMatch(name) { it.name }
+                if (match == null) emptyList() else {
+                    val byId = rows.associateBy { it.id }
+                    dao.getSongIdsForPlaylist(match.id).mapNotNull(byId::get)
+                }
+            }.map { it.toSong() }
+        }
+        songs.map { it.toSessionItem() }
     }
 
     private fun promoteBeforePlayback() {
@@ -3504,6 +3540,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             startIndex: Int = 0,
             replace: (List<MediaItem>, Int) -> Unit
         ) {
+            if (!isMutatingBtVirtualQueue) transportGeneration++
             // Music Assistant owns its own occurrence IDs, ordering and shuffle command.
             if (musicAssistantPlayer != null) { replace(mediaItems, startIndex); return }
             val internalMutation = isMutatingBtVirtualQueue
@@ -3613,6 +3650,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
+            if (mediaItems.singleOrNull() === keepVoiceQueue) return
             if (!isMutatingBtVirtualQueue && switchMusicSource(mediaItems)) { player.setMediaItems(mediaItems, startIndex, startPositionMs); return }
             if (!isMutatingBtVirtualQueue) {
                 libraryContinuationActive = false
@@ -3638,6 +3676,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+            if (mediaItem === keepVoiceQueue) return
             if (!isMutatingBtVirtualQueue && switchMusicSource(listOf(mediaItem))) { player.setMediaItem(mediaItem, startPositionMs); return }
             if (!isMutatingBtVirtualQueue) {
                 libraryContinuationActive = false
@@ -3767,6 +3806,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         override fun clearMediaItems() {
             if (!isMutatingBtVirtualQueue) {
+                transportGeneration++
                 snapAndCancelCrossfade()
                 pendingPlayNextTokens.clear()
                 originalQueueTokens.clear()
@@ -4673,6 +4713,62 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             super.onDisconnected(session, controller)
         }
         
+        override fun onSetMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>,
+            startIndex: Int, startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val request = mediaItems.singleOrNull()?.requestMetadata
+            val query = request?.searchQuery ?: return super.onSetMediaItems(
+                mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            val search = VoiceSearch.from(query, request.extras)
+            val generation = ++transportGeneration
+            return voiceResult(mediaSession, controller) {
+                val mode = appSettings.appMode.value
+                val provider = appSettings.streamingService.value
+                val selection = when {
+                    search.resume && player.currentMediaItem != null ->
+                        MediaSession.MediaItemsWithStartPosition(listOf(keepVoiceQueue), 0, 0L)
+                    else -> {
+                        val saved = if (search.resume && mode != "STREAMING") savedPlaybackForResumption() else null
+                        saved ?: run {
+                            val items = searchVoiceCatalog(search).toMutableList()
+                            val first = items.firstOrNull() ?: throw NoSuchElementException()
+                            val metadata = first.mediaMetadata.buildUpon().setExtras(Bundle().apply {
+                                putBoolean(PlayNextCommand.PRESERVE_PENDING, true)
+                            }).build()
+                            items[0] = first.buildUpon().setMediaMetadata(metadata).build()
+                            MediaSession.MediaItemsWithStartPosition(items, 0, 0L)
+                        }
+                    }
+                }
+                if (generation != transportGeneration || mode != appSettings.appMode.value ||
+                    (mode == "STREAMING" && provider != appSettings.streamingService.value))
+                    throw CancellationException("Playback changed during voice search")
+                selection
+            }
+        }
+
+        private fun <T> voiceResult(session: MediaSession, controller: MediaSession.ControllerInfo,
+            resolve: suspend () -> T): ListenableFuture<T> {
+            val result = SettableFuture.create<T>()
+            val job = serviceScope.launch {
+                try {
+                    result.set(resolve())
+                } catch (e: CancellationException) {
+                    result.cancel(false)
+                } catch (e: Exception) {
+                    result.setException(e)
+                    val code = if (e is NoSuchElementException) SessionError.ERROR_BAD_VALUE else SessionError.ERROR_UNKNOWN
+                    val message = getString(if (e is NoSuchElementException) chromahub.rhythm.app.R.string.nav_no_matching_songs
+                        else chromahub.rhythm.app.R.string.no_results_found)
+                    session.sendError(controller, SessionError(code, message))
+                }
+            }
+            result.addListener({ if (result.isCancelled) job.cancel() }, ContextCompat.getMainExecutor(this@MediaPlaybackService))
+            job.invokeOnCompletion { if (!result.isDone) result.cancel(false) }
+            return result
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -4680,12 +4776,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ): ListenableFuture<List<MediaItem>> {
             Log.d(TAG, "onAddMediaItems: ${mediaItems.size} items")
             
-            val updatedMediaItems = mediaItems.map { mediaItem ->
-                if (mediaItem.requestMetadata.searchQuery != null) {
-                    // This is a search request
-                    Log.d(TAG, "Search request: ${mediaItem.requestMetadata.searchQuery}")
-                    mediaItem
-                } else if (mediaItem.mediaId.isNotEmpty()) {
+            fun resolveById(mediaItem: MediaItem): MediaItem {
+                return if (mediaItem.mediaId.isNotEmpty()) {
                     // Check if this is an external URI that we've cached, preserving any
                     // service queue/restoration protocol extras attached by the caller.
                     val cachedItem = externalUriCache[mediaItem.mediaId]
@@ -4705,7 +4797,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
             }
             
-            return Futures.immediateFuture(updatedMediaItems)
+            if (mediaItems.none { it.requestMetadata.searchQuery != null })
+                return Futures.immediateFuture(mediaItems.map(::resolveById))
+            return voiceResult(mediaSession, controller) {
+                mediaItems.flatMap { item ->
+                    val query = item.requestMetadata.searchQuery
+                    if (query == null) listOf(resolveById(item))
+                    else searchVoiceCatalog(VoiceSearch.from(query, item.requestMetadata.extras))
+                        .ifEmpty { throw NoSuchElementException() }
+                }
+            }
         }
         
         override fun onGetLibraryRoot(

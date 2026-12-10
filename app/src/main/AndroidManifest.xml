@@ -246,6 +246,18 @@
             </intent-filter>
         </activity>
         
+        <activity
+            android:name=".activities.PlayFromSearchActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- External playback activity for quick audio file playback -->
         <activity
             android:name=".activities.ExternalPlaybackActivity"
