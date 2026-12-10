@@ -56,3 +56,12 @@ internal fun startVoicePlayback(context: Context, request: Intent) {
     }
     ContextCompat.startForegroundService(context, command)
 }
+
+
+/** Closing a transient voice/share command task is part of starting playback. */
+internal fun Intent?.isVoiceCommandTask(): Boolean = when (this?.component?.className) {
+    PlayFromSearchActivity::class.java.name -> action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+    "chromahub.rhythm.app.activities.PlayTextInRhythm" ->
+        action == Intent.ACTION_PROCESS_TEXT || action == Intent.ACTION_SEND
+    else -> false
+}

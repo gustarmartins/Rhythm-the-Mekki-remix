@@ -48,6 +48,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import chromahub.rhythm.app.activities.isVoiceCommandTask
 import chromahub.rhythm.app.activities.MainActivity
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.BluetoothLyricsTextMode
@@ -4768,8 +4769,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 try {
                     result.set(resolve())
                 } catch (e: CancellationException) {
+                    Log.d(TAG, "Voice playback request superseded or canceled")
                     result.cancel(false)
                 } catch (e: Exception) {
+                    Log.i(TAG, "Voice playback request failed: ${e.javaClass.simpleName}")
                     result.setException(e)
                     val code = if (e is NoSuchElementException) SessionError.ERROR_BAD_VALUE else SessionError.ERROR_UNKNOWN
                     val message = getString(if (e is NoSuchElementException) chromahub.rhythm.app.R.string.nav_no_matching_songs
@@ -6773,6 +6776,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
      * Implements the "stop playback on app close" setting.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (rootIntent.isVoiceCommandTask()) return
         val shouldStopPlayback = appSettings.stopPlaybackOnAppClose.value
         
         Log.d(TAG, "onTaskRemoved called - stopPlaybackOnAppClose: $shouldStopPlayback")

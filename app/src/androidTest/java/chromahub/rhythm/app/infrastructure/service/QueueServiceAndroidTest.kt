@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package chromahub.rhythm.app.infrastructure.service
 
+import chromahub.rhythm.app.activities.isVoiceCommandTask
+import chromahub.rhythm.app.activities.PlayFromSearchActivity
 import chromahub.rhythm.app.activities.launcherVoiceRequest
 import android.app.SearchManager
 import android.content.ComponentName
@@ -80,6 +82,17 @@ class QueueServiceAndroidTest {
         assertSame(artist, artist.launcherVoiceRequest())
         val text = launch().putExtra(Intent.EXTRA_TEXT, "Play Santana The Game of Love on Rhythm.")
         assertEquals("Santana The Game of Love", text.launcherVoiceRequest()?.getStringExtra(SearchManager.QUERY))
+    }
+
+    @Test fun onlyTransientCommandTasksBypassPlaybackShutdown() {
+        assertFalse(launch().isVoiceCommandTask())
+        assertFalse((null as Intent?).isVoiceCommandTask())
+        val voice = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+            .setComponent(ComponentName(context, PlayFromSearchActivity::class.java))
+        assertTrue(voice.isVoiceCommandTask())
+        val share = Intent(Intent.ACTION_PROCESS_TEXT)
+            .setComponent(ComponentName(context.packageName, "chromahub.rhythm.app.activities.PlayTextInRhythm"))
+        assertTrue(share.isVoiceCommandTask())
     }
 
     @Test fun assistantIntentAndFrameworkControlsResolvePlayPrepareResumeAndMiss() {
