@@ -110,6 +110,7 @@ class StreamingMusicRepositoryImpl(
     private val artistArtworkCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val providerAlbumCache = LinkedHashMap<String, StreamingAlbum>()
 
+    private val audioExtensions = listOf(".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".webm")
     private val downloadDirectory by lazy {
         java.io.File(context.filesDir, "streaming_downloads").apply {
             if (!exists()) {
@@ -247,8 +248,6 @@ class StreamingMusicRepositoryImpl(
             Log.e("StreamingMusicRepo", "Error saving downloaded songs index", e)
         }
     }
-
-    private val audioExtensions = listOf(".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".webm")
 
     fun getDownloadFile(songId: String, extension: String = ".mp3"): java.io.File {
         val safeName = songId.replace(":", "_").replace("/", "_").replace("\\", "_")
