@@ -135,24 +135,6 @@ class QueueServiceAndroidTest {
             await("Phone voice intent starts the selected recording") {
                 controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
             }
-            main { controller.pause(); controller.clearMediaItems() }
-            await("Queue cleared before testing artist-first speech") { controller.mediaItemCount == 0 }
-            context.startActivity(Intent(action).replaceExtras(Bundle().apply {
-                putString(SearchManager.QUERY, "Play Voice test Medicina on Rhythm.")
-            }))
-            await("Raw speech reaches the tagged edition through the phone playback intent") {
-                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
-            }
-            main { controller.pause(); controller.clearMediaItems() }
-            await("Queue cleared before sharing a transcript") { controller.mediaItemCount == 0 }
-            val shared = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").setPackage(context.packageName)
-                .putExtra(Intent.EXTRA_PROCESS_TEXT, "Play Voice test Medicina on Rhythm.")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            assertNotNull(shared.resolveActivity(context.packageManager))
-            context.startActivity(shared)
-            await("Selecting Play in Rhythm plays the requested recording") {
-                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
-            }
             main {
                 browser = MediaBrowser(context, service, object : MediaBrowser.ConnectionCallback() {
                     override fun onConnected() {
@@ -203,6 +185,24 @@ class QueueServiceAndroidTest {
             controls.play()
             await("Plain play can start music without a saved queue") {
                 controller.currentMediaItem != null && controller.isPlaying
+            }
+            main { controller.pause(); controller.clearMediaItems() }
+            await("Queue cleared before testing artist-first speech") { controller.mediaItemCount == 0 }
+            context.startActivity(Intent(action).replaceExtras(Bundle().apply {
+                putString(SearchManager.QUERY, "Play Voice test Medicina on Rhythm.")
+            }))
+            await("Raw speech reaches the tagged edition through the phone playback intent") {
+                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
+            }
+            main { controller.pause(); controller.clearMediaItems() }
+            await("Queue cleared before sharing a transcript") { controller.mediaItemCount == 0 }
+            val shared = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain").setPackage(context.packageName)
+                .putExtra(Intent.EXTRA_PROCESS_TEXT, "Play Voice test Medicina on Rhythm.")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            assertNotNull(shared.resolveActivity(context.packageManager))
+            context.startActivity(shared)
+            await("Selecting Play in Rhythm plays the requested recording") {
+                controller.currentMediaItem?.mediaId == songs[0].id && controller.isPlaying
             }
         } finally {
             main {

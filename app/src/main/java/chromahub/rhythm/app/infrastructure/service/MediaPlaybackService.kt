@@ -3235,7 +3235,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     private fun Song.toSessionItem(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
-            .setAlbumTitle(album).setArtworkUri(artworkUri).setDurationMs(duration).build()).build()
+            .setAlbumTitle(album).setArtworkUri(artworkUri).setDurationMs(duration)
+            .setIsPlayable(true).setIsBrowsable(false).build()).build()
 
     // Media3 follows a successful play/prepare-from-search with a playlist setter.
     // For an empty search on a live queue only its subsequent prepare/play should run.
