@@ -6336,17 +6336,22 @@ class MusicRepository(context: Context) {
 
     private fun validateArtistArtwork(name: String, uri: Uri?, owners: Map<String, Set<String>>): Uri? {
         val path = uri?.takeIf { it.scheme == "file" }?.path ?: return uri
-        if (!ArtistArtworkFiles.isLegacyFile(name, File(path), File(context.filesDir, "artist_images"))) return uri
+        val saved = File(path)
+        val cache = File(context.filesDir, ArtistArtworkFiles.CACHE)
+        val selected = File(context.filesDir, ArtistArtworkFiles.SELECTED)
+        if (saved.parentFile != cache && saved.parentFile != selected) return uri
+        // A restored database can still point to a download omitted from the cloud snapshot.
+        if (saved.isFile && !ArtistArtworkFiles.isLegacyFile(name, saved, cache) &&
+            (saved.parentFile == selected || !File(selected, saved.name).isFile)) return uri
         return findLocalArtistImage(name, owners[ArtistArtworkFiles.legacyName(name)].orEmpty())
     }
 
     private fun findLocalArtistImage(artistName: String, owners: Set<String>): Uri? {
         if (artistName.isBlank()) return null
-        val directory = File(context.filesDir, "artist_images")
-        val file = File(directory, ArtistArtworkFiles.fileName(artistName))
         fun uri(target: File) = Uri.fromFile(target).buildUpon()
             .appendQueryParameter("t", target.lastModified().toString()).build()
-        if (file.isFile) return uri(file)
+        ArtistArtworkFiles.current(context.filesDir, artistName)?.let { return uri(it) }
+        val directory = File(context.filesDir, ArtistArtworkFiles.CACHE)
         val canonical = ArtistArtworkFiles.key(artistName)
         val retired = "artist_legacy_retired_$canonical"
         if (artworkPrefs.getBoolean(retired, false) || !ArtistArtworkFiles.canMigrate(artistName, owners)) return null
@@ -6356,6 +6361,7 @@ class MusicRepository(context: Context) {
         if (recordedOwner != null && recordedOwner != canonical) return null
         val legacy = File(directory, legacyName)
         if (!legacy.isFile) return null
+        val file = File(directory, ArtistArtworkFiles.fileName(artistName))
         return try {
             legacy.copyTo(file, overwrite = false)
             artworkPrefs.edit { putString(ownerKey, canonical) }
@@ -6481,7 +6487,8 @@ class MusicRepository(context: Context) {
         var temporary: File? = null
         try {
             val fileName = ArtistArtworkFiles.fileName(artistName)
-            val imageDir = File(context.filesDir, "artist_images").apply { mkdirs() }
+            if (File(File(context.filesDir, ArtistArtworkFiles.SELECTED), fileName).isFile) return
+            val imageDir = File(context.filesDir, ArtistArtworkFiles.CACHE).apply { mkdirs() }
             val staged = File.createTempFile("artist_", ".tmp", imageDir)
             temporary = staged
             val connection = URL(imageUrl).openConnection().apply {
@@ -6518,26 +6525,19 @@ class MusicRepository(context: Context) {
      */
     suspend fun saveArtistArtwork(artistName: String, artworkUri: Uri?): Uri? = withContext(Dispatchers.IO) {
         try {
-            val fileName = ArtistArtworkFiles.fileName(artistName)
-            val imageDir = File(context.filesDir, "artist_images")
-            if (!imageDir.exists()) {
-                imageDir.mkdirs()
-            }
-            val file = File(imageDir, fileName)
-
             if (artworkUri == null) {
                 artworkPrefs.edit { putBoolean("artist_legacy_retired_${ArtistArtworkFiles.key(artistName)}", true) }
-                if (file.exists()) {
-                    file.delete()
+                val leaf = ArtistArtworkFiles.fileName(artistName)
+                for (dir in listOf(ArtistArtworkFiles.SELECTED, ArtistArtworkFiles.CACHE)) {
+                    val image = File(File(context.filesDir, dir), leaf)
+                    if (image.isFile) image.delete()
                 }
                 artistImageCache.remove(artistName)
                 roomDb.artistDao().updateArtworkForArtist(artistName, null)
                 null
             } else {
-                context.contentResolver.openInputStream(artworkUri)?.use { inputStream ->
-                    file.outputStream().use { outputStream ->
-                        inputStream.copyTo(outputStream)
-                    }
+                val file = checkNotNull(context.contentResolver.openInputStream(artworkUri)).use { input ->
+                    ArtistArtworkFiles.saveSelection(context.filesDir, artistName, input)
                 }
                 val newUri = Uri.fromFile(file).buildUpon().appendQueryParameter("t", System.currentTimeMillis().toString()).build()
                 artistImageCache[artistName] = newUri

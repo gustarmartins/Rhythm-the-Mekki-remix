@@ -5,8 +5,36 @@ import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import java.io.File
+import java.io.InputStream
 
 internal object ArtistArtworkFiles {
+    const val CACHE = "artist_images"
+    const val SELECTED = "artist_selections"
+
+    /** Old releases mixed picks with downloads. Do not guess the provenance of existing files. */
+    fun current(files: File, name: String): File? {
+        val leaf = fileName(name)
+        val picked = File(File(files, SELECTED), leaf)
+        return if (picked.isFile) picked else File(File(files, CACHE), leaf).takeIf { it.isFile }
+    }
+
+    fun saveSelection(files: File, name: String, input: InputStream): File {
+        val directory = File(files, SELECTED)
+        check(directory.isDirectory || directory.mkdirs())
+        val target = File(directory, fileName(name))
+        val pending = File.createTempFile("pick_", ".tmp", directory)
+        try {
+            pending.outputStream().use { out ->
+                check(input.copyTo(out) > 0L) { "Empty artist image" }
+                out.fd.sync()
+            }
+            check(pending.renameTo(target)) { "Unable to save artist image" }
+            return target
+        } finally {
+            pending.delete()
+        }
+    }
+
     fun key(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
     fun fileName(name: String): String {
         val canonical = key(name)

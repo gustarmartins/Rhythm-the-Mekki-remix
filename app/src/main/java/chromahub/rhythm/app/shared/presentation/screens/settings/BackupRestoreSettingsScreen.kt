@@ -16,7 +16,7 @@ import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolI
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 
 import android.app.Activity
-import android.content.ClipData
+import chromahub.rhythm.app.core.domain.backup.BackupDocuments
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -284,14 +284,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                         HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
 
                         musicViewModel.ensurePlaylistsSaved().await()
-                        val backupJson = appSettings.createBackup(pendingBackupSections)
-
-                        val outputStream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Unable to open backup destination")
-                        outputStream.use { stream ->
-                            stream.write(backupJson.toByteArray())
-                            stream.flush()
-                        }
+                        val backupJson = BackupDocuments.write(context, uri, appSettings, pendingBackupSections)
 
                         appSettings.setLastBackupTimestamp(System.currentTimeMillis())
                         appSettings.setBackupLocation(uri.toString())
@@ -303,10 +296,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                             requiresRestart = false
                         )
 
-                        // Also copy to clipboard
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.backup_clip_label), backupJson)
-                        clipboard.setPrimaryClip(clip)
+                        BackupDocuments.copy(context, backupJson)
                     } catch (e: Exception) {
                         showError(context.getString(R.string.backup_failed_to_create, e.message))
                     } finally {
@@ -332,8 +322,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                         isRestoringFromFile = true
                         HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
 
-                        val inputStream = context.contentResolver.openInputStream(uri)
-                        val backupJson = inputStream?.bufferedReader()?.use { it.readText() }
+                        val backupJson = BackupDocuments.read(context, uri)
 
                         if (!backupJson.isNullOrEmpty()) {
                             pendingRestorePayload = backupJson

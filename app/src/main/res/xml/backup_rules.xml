@@ -1,15 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
-<full-backup-content xmlns:tools="http://schemas.android.com/tools">
-    <!-- This allowlist also excludes Music Assistant's WebView profile and preferences. -->
-    <!-- Include our app's shared preferences -->
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Older Android versions use one allowlist for backup and transfer. -->
     <include domain="sharedpref" path="rhythm_preferences.xml"/>
-    
-    <!-- Exclude Room database to avoid stale cached library data surviving reinstalls -->
-    <exclude domain="database" path="rhythm_database*" tools:ignore="FullBackupContent"/>
+    <include domain="sharedpref" path="artwork_overrides.xml"/>
+    <include domain="database" path="rhythm_database"/>
+    <include domain="file" path="playback_history.json"/>
+    <include domain="file" path="artist_selections/"/>
+    <include domain="file" path="playlist_images/"/>
+    <include domain="file" path="custom_artwork/"/>
 </full-backup-content>

@@ -133,7 +133,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.ClipData
+import chromahub.rhythm.app.core.domain.backup.BackupDocuments
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -1964,23 +1964,16 @@ fun EnhancedBackupRestoreContent(
                         HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
                         musicViewModel.ensurePlaylistsSaved().await()
 
-                        val backupJson = appSettings.createBackup()
-                        val outputStream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Unable to open backup destination")
-                        outputStream.use { stream ->
-                            stream.write(backupJson.toByteArray())
-                            stream.flush()
-                        }
+                        val backupJson = BackupDocuments.write(context, uri, appSettings)
 
                         appSettings.setLastBackupTimestamp(System.currentTimeMillis())
                         appSettings.setBackupLocation(uri.toString())
 
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.backup_clip_label), backupJson)
-                        clipboard.setPrimaryClip(clip)
-
+                        val copied = BackupDocuments.copy(context, backupJson)
                         backupStatusIsError = false
-                        backupStatusMessage = context.getString(R.string.backup_copied_to_clipboard)
+                        backupStatusMessage = context.getString(
+                            if (copied) R.string.backup_copied_to_clipboard else R.string.settings_backup_created
+                        )
                         showRestartHint = false
                     } catch (e: Exception) {
                         backupStatusIsError = true
@@ -2007,9 +2000,7 @@ fun EnhancedBackupRestoreContent(
                     try {
                         isRestoringFromFile = true
                         HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
-                        val backupJson = context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader()
-                            ?.use { it.readText() }
+                        val backupJson = BackupDocuments.read(context, uri)
                         handleRestorePayload(backupJson)
                     } catch (e: Exception) {
                         backupStatusIsError = true

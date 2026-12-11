@@ -1,21 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="app_webview_music_assistant/"/>
         <exclude domain="sharedpref" path="music_assistant.xml"/>
         <exclude domain="sharedpref" path="music_assistant_native.xml"/>
-        <!-- Exclude Room database to avoid stale cached library data surviving reinstalls -->
-        <exclude domain="database" path="rhythm_database*"/>
+        <!-- Room also owns playlists. Keep it, history and explicitly selected artwork. -->
+        <exclude domain="external" path="Download/"/>
+        <exclude domain="file" path="embedded_artwork/"/>
+        <exclude domain="file" path="artist_images/"/>
+        <exclude domain="file" path="streaming_downloads/"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="app_webview_music_assistant/"/>
         <exclude domain="sharedpref" path="music_assistant.xml"/>
         <exclude domain="sharedpref" path="music_assistant_native.xml"/>
-        <!-- Exclude Room database to avoid stale cached library data surviving reinstalls -->
-        <exclude domain="database" path="rhythm_database*"/>
+        <!-- Transfer existing pictures and offline media without another network download. -->
+        <exclude domain="external" path="Download/"/>
     </device-transfer>
 </data-extraction-rules>
