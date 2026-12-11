@@ -2461,6 +2461,16 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             settingKey = "bluetoothLyricsEnabled"
         ))
         add(SearchableSettingItem(
+            id = "pause_media_lyrics_screen_off",
+            title = context.getString(R.string.pause_media_lyrics_screen_off),
+            description = context.getString(R.string.pause_media_lyrics_screen_off_desc),
+            keywords = listOf("lyrics", "screen off", "lock screen", "always on", "battery", "now bar"),
+            icon = MaterialSymbolIcon("dark_mode"),
+            route = SettingsRoutes.NOTIFICATIONS,
+            parentScreen = context.getString(R.string.settings_notifications),
+            settingKey = "pauseMediaLyricsScreenOff"
+        ))
+        add(SearchableSettingItem(
             id = "bluetooth_lyrics_legacy_car_mode",
             title = context.getString(R.string.settings_bluetooth_lyrics_legacy_car_mode),
             description = context.getString(R.string.settings_bluetooth_lyrics_legacy_car_mode_desc),

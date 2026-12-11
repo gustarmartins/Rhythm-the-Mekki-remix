@@ -100,6 +100,21 @@ class QueueAndLyricsAuditRegressionTest {
     }
 
     @Test
+    fun screenOffLyricsChoiceIsOptInAndIndependentOfMasterAndStatus() {
+        val settings = AppSettings.getInstance(RuntimeEnvironment.getApplication())
+        assertFalse(settings.pauseMediaLyricsScreenOff.value)
+        val master = settings.bluetoothLyricsEnabled.value
+        val broadcast = settings.broadcastStatusEnabled.value
+        settings.setPauseMediaLyricsScreenOff(true)
+        assertTrue(settings.pauseMediaLyricsScreenOff.value)
+        assertTrue(settings.prefs.getBoolean("pause_media_lyrics_screen_off", false))
+        assertEquals(master, settings.bluetoothLyricsEnabled.value)
+        assertEquals(broadcast, settings.broadcastStatusEnabled.value)
+        settings.setPauseMediaLyricsScreenOff(false)
+        assertFalse(settings.prefs.getBoolean("pause_media_lyrics_screen_off", true))
+    }
+
+    @Test
     fun defaultBluetoothLyricsProfileRetainsGlobalOffsetWhenNoDeviceIsConnected() {
         val context = RuntimeEnvironment.getApplication()
         val settings = AppSettings.getInstance(context)

@@ -753,6 +753,8 @@
     <!-- Broadcast Status (Tasker/KWGT) -->
     <string name="broadcast_status_enabled">Habilitar transmissão de status</string>
     <string name="broadcast_status_desc">Envie informações de reprodução para Tasker, KWGT e aplicativos de automação</string>
+    <string name="pause_media_lyrics_screen_off">Pausar letras com o ecrã desligado</string>
+    <string name="pause_media_lyrics_screen_off_desc">Mostra o título da música para reduzir as atualizações em segundo plano. Os dispositivos em modo de compatibilidade Bluetooth continuam a mostrar a letra.</string>
     <string name="bluetooth_lyrics_enabled">Modo de letras Bluetooth</string>
     <string name="bluetooth_lyrics_desc">Envie a linha da letra sincronizada como título da faixa Bluetooth e mova Song - Artist para os metadados do artista</string>
     <!-- Equalizer -->

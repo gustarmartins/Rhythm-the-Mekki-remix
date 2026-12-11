@@ -761,6 +761,8 @@
     <!-- Broadcast Status (Tasker/KWGT) -->
     <string name="broadcast_status_enabled">Ativar transmissão de status</string>
     <string name="broadcast_status_desc">Envia informações de reprodução para o Tasker, KWGT e apps de automação</string>
+    <string name="pause_media_lyrics_screen_off">Pausar letras com a tela apagada</string>
+    <string name="pause_media_lyrics_screen_off_desc">Exibe o título da música para reduzir as atualizações em segundo plano. Dispositivos no modo de compatibilidade Bluetooth continuam exibindo a letra.</string>
     <string name="bluetooth_lyrics_enabled">Letras sincronizadas em telas de mídia</string>
     <string name="bluetooth_lyrics_desc">Mostre letras sincronizadas no visor de dispositivos Bluetooth, nas notificações de mídia do Android e em ilhas dinâmicas. As tags da biblioteca permanecem intactas.</string>
     <!-- Equalizer -->

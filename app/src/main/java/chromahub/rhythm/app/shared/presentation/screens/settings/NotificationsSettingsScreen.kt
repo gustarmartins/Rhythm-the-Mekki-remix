@@ -7,6 +7,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens.settings
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -77,7 +78,8 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
     val rhythmPulseNotificationsEnabled by appSettings.rhythmPulseNotificationsEnabled.collectAsState()
     val rhythmPulseNotificationIntervalHours by appSettings.rhythmPulseNotificationIntervalHours.collectAsState()
     val broadcastStatusEnabled by appSettings.broadcastStatusEnabled.collectAsState()
-    val bluetoothLyricsEnabled by appSettings.bluetoothLyricsEnabled.collectAsState()
+    val bluetoothLyricsEnabled by appSettings.bluetoothLyricsEnabled.collectAsStateWithLifecycle()
+    val pauseMediaLyricsScreenOff by appSettings.pauseMediaLyricsScreenOff.collectAsStateWithLifecycle()
 
     var showPulseIntervalDialog by remember { mutableStateOf(false) }
 
@@ -227,6 +229,14 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
                                 appSettings.setBroadcastStatusEnabled(true)
                             }
                         }
+                    ),
+                    SettingItem(
+                        icon = MaterialSymbolIcon("dark_mode"),
+                        title = stringResource(R.string.pause_media_lyrics_screen_off),
+                        description = stringResource(R.string.pause_media_lyrics_screen_off_desc),
+                        toggleState = pauseMediaLyricsScreenOff,
+                        enabled = bluetoothLyricsEnabled,
+                        onToggleChange = appSettings::setPauseMediaLyricsScreenOff
                     ),
                     SettingItem(
                         RhythmIcons.Settings,

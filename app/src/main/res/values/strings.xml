@@ -772,6 +772,8 @@
 
 <string name="broadcast_status_enabled">Enable Status Broadcasting</string>
     <string name="broadcast_status_desc">Send playback info to Tasker, KWGT, and automation apps</string>
+    <string name="pause_media_lyrics_screen_off">Pause media lyrics with screen off</string>
+    <string name="pause_media_lyrics_screen_off_desc">Show the song title to reduce background updates. Devices in BT compatibility mode still show lyrics.</string>
     <string name="bluetooth_lyrics_enabled">Synced lyrics in media displays</string>
     <string name="bluetooth_lyrics_desc">Show synced lyrics in Bluetooth device displays, Android media notifications and dynamic islands. Your library tags stay unchanged.</string>
 <string name="equalizer">Equalizer</string>

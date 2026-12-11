@@ -14,6 +14,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.BroadcastReceiver
+import android.os.PowerManager
 import chromahub.rhythm.app.features.musicassistant.MusicAssistantPlayer
 import android.content.Context
 import android.widget.Toast
@@ -740,6 +741,7 @@ btProxy = chromahub.rhythm.app.util.BtCodecInfo.getCodec(this) { info ->
             // Create the media session (required synchronously)
             mediaSession = createMediaSession()
             observeDeviceResume()
+            observeMediaLyricsPower()
 
             // Initialize controller asynchronously to avoid blocking
             createController()
@@ -4168,6 +4170,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             clearUsbPreferredMixerAttributes(audioManager, mediaAttributes)
         }
         
+        if (watchingLyricPower) {
+            unregisterReceiver(lyricPowerReceiver)
+            watchingLyricPower = false
+        }
         // Unregister BroadcastReceiver
         try {
             unregisterReceiver(favoriteChangeReceiver)
@@ -5207,11 +5213,74 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         updateWidgetFromMediaItem(player.currentMediaItem)
     }
 
+    private var lyricInteractive = true
+    private var watchingLyricPower = false
+    private var lastLyricsMetadataEnabled: Boolean? = null
+    private val lyricPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!watchingLyricPower) return
+            // Read the current state even if the system coalesced rapid wake/sleep broadcasts.
+            lyricInteractive = context.getSystemService(PowerManager::class.java)?.isInteractive != false
+            reconcileMediaDisplayLyricsLoop()
+        }
+    }
+
+    private fun observeMediaLyricsPower() {
+        serviceScope.launch {
+            kotlinx.coroutines.flow.combine(
+                appSettings.bluetoothLyricsEnabled,
+                appSettings.pauseMediaLyricsScreenOff,
+                appSettings.broadcastStatusEnabled,
+            ) { enabled, pause, _ -> enabled && pause }.collect { observe ->
+                if (observe && !watchingLyricPower) {
+                    ContextCompat.registerReceiver(
+                        this@MediaPlaybackService,
+                        lyricPowerReceiver,
+                        IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) },
+                        ContextCompat.RECEIVER_NOT_EXPORTED,
+                    )
+                    watchingLyricPower = true
+                } else if (!observe && watchingLyricPower) {
+                    unregisterReceiver(lyricPowerReceiver)
+                    watchingLyricPower = false
+                }
+                lyricInteractive = !observe || getSystemService(PowerManager::class.java)?.isInteractive != false
+                reconcileMediaDisplayLyricsLoop()
+            }
+        }
+    }
+
+    private fun currentLyricsDelivery(): MediaLyricsDelivery = mediaLyricsDelivery(
+        enabled = appSettings.bluetoothLyricsEnabled.value,
+        pauseWithScreenOff = appSettings.pauseMediaLyricsScreenOff.value,
+        interactive = lyricInteractive,
+        activeOutputCompatibility = appSettings.effectiveBluetoothDisplayCompatibility(
+            appSettings.currentBluetoothDisplayDevice.value
+        ),
+        broadcastEnabled = appSettings.broadcastStatusEnabled.value,
+    )
+
     private fun reconcileMediaDisplayLyricsLoop() {
-        val lyricsWanted = !::appSettings.isInitialized ||
-            appSettings.bluetoothLyricsEnabled.value ||
-            lastServiceBtAppliedSongId != null
-        if (::player.isInitialized && player.isPlaying && lyricsWanted) startBluetoothLyricsLoop()
+        if (!::player.isInitialized || !::appSettings.isInitialized) return
+        val delivery = currentLyricsDelivery()
+        if (lastLyricsMetadataEnabled != delivery.metadata) {
+            lastLyricsMetadataEnabled = delivery.metadata
+            // Resume from the current playhead even when broadcasts kept the timer alive.
+            bluetoothMetadataRateLimiter.reset()
+            val current = player.currentMediaItem
+            val song = serviceBtCanonicalSong?.takeIf { it.id == current?.mediaId }
+                ?: current?.let(::convertMediaItemToSong)
+            if (!delivery.metadata && lastServiceBtAppliedSongId != null) {
+                if (song != null && song.id == lastServiceBtAppliedSongId) {
+                    restoreServiceBtMetadata(song)
+                } else {
+                    (player as? RhythmForwardingPlayer)?.clearLyricMetadata()
+                    lastServiceBtAppliedSongId = null
+                }
+            }
+            if (song != null) publishCanonicalSessionIdentity(song)
+        }
+        if (player.isPlaying && delivery.needsTiming) startBluetoothLyricsLoop()
         else stopBluetoothLyricsLoop()
     }
 
@@ -5564,10 +5633,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun tickBluetoothLyrics() {
         if (!::player.isInitialized || !::appSettings.isInitialized) return
         val item = player.currentMediaItem ?: return
-        val observedSong = convertMediaItemToSong(item) ?: return
-        val song = serviceBtCanonicalSong
-            ?.takeIf { it.id == observedSong.id }
-            ?: observedSong.also { serviceBtCanonicalSong = it }
+        val song = serviceBtCanonicalSong?.takeIf { it.id == item.mediaId }
+            ?: convertMediaItemToSong(item)?.also { serviceBtCanonicalSong = it }
+            ?: return
         // Defensive song-ownership check: never resolve or hold lyrics from another song.
         if (currentLyricsSongId != song.id &&
             (currentLyricsSongId != null || currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
@@ -5579,9 +5647,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             bluetoothMetadataRateLimiter.reset()
             serviceBtCanonicalSong = song
         }
-        val enabled = appSettings.bluetoothLyricsEnabled.value
+        val delivery = currentLyricsDelivery()
         publishCanonicalSessionIdentity(song)
-        if (!enabled) {
+        if (!delivery.needsTiming) {
             if (lastServiceBtAppliedSongId != null) restoreServiceBtMetadata(song)
             lastServiceBtLyricLine = null
             lastServiceBtLyricSongId = null
@@ -5605,18 +5673,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ) {
             return
         }
-        Log.i(
-            TAG,
-            "Bluetooth lyric publish: mediaId=${song.id}, positionMs=$playbackPositionMs, " +
-                "offsetMs=$offsetMs, source=$currentLyricsSource, " +
-                "mode=${profile.textMode}, " +
-                "path=${if (useForwardingBluetoothMetadata()) "forwarding" else "replace"}, " +
-                "device=${appSettings.currentBluetoothDisplayDevice.value?.name ?: "none"}, " +
-                "intervalMs=${profile.metadataUpdateIntervalMs}, " +
-                "minChunkHoldMs=${profile.minChunkHoldMs}, " +
-                "line=${line.orEmpty()}"
-        )
-        if (appSettings.broadcastStatusEnabled.value) {
+        if (delivery.broadcast) {
             statusBroadcaster.broadcastMetadataChanged(
                 song = song,
                 position = player.currentPosition,
@@ -5626,7 +5683,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 currentLyricLine = line
             )
         }
-        applyServiceBtMetadata(song, line)
+        if (delivery.metadata) {
+            Log.d(TAG, "Bluetooth lyric publish: path=${if (useForwardingBluetoothMetadata()) "forwarding" else "replace"}")
+            applyServiceBtMetadata(song, line)
+        }
     }
 
     private fun resolveServiceBtLyricLine(
@@ -5741,7 +5801,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     /** Stable identity for media-session observers, separate from changing display lyrics. */
     private fun publishCanonicalSessionIdentity(song: Song?) {
         val session = mediaSession ?: return
-        val lyrics = ::appSettings.isInitialized && appSettings.bluetoothLyricsEnabled.value
+        val lyrics = ::appSettings.isInitialized && currentLyricsDelivery().metadata
         val identity = listOf(song?.id.orEmpty(), song?.title.orEmpty(), song?.artist.orEmpty(),
             song?.album.orEmpty(), lyrics.toString())
         if (identity == lastCanonicalSessionIdentity) return

@@ -10,6 +10,7 @@ package chromahub.rhythm.app.shared.presentation.screens.settings
 
 
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
 import androidx.compose.foundation.layout.PaddingValues
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
@@ -178,7 +179,8 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
     val hapticFeedback = LocalHapticFeedback.current
 
     val lyricsSourcePreference by appSettings.lyricsSourcePreference.collectAsState()
-    val bluetoothLyricsEnabled by appSettings.bluetoothLyricsEnabled.collectAsState()
+    val bluetoothLyricsEnabled by appSettings.bluetoothLyricsEnabled.collectAsStateWithLifecycle()
+    val pauseMediaLyricsScreenOff by appSettings.pauseMediaLyricsScreenOff.collectAsStateWithLifecycle()
     val broadcastStatusEnabled by appSettings.broadcastStatusEnabled.collectAsState()
     var showPriorityBottomSheet by remember { mutableStateOf(false) }
     var showBluetoothLyricsTextModeDialog by remember { mutableStateOf(false) }
@@ -910,7 +912,7 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                 )
 
                 Material3SettingsGroup(
-                    items = listOf(
+                    items = listOfNotNull(
                         toMaterial3SettingsItem(
                             context = context,
                             hapticFeedback = hapticFeedback,
@@ -923,7 +925,20 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                                     appSettings.setBluetoothLyricsEnabled(it)
                                 }
                             )
-                        )
+                        ),
+                        if (bluetoothLyricsEnabled) {
+                            toMaterial3SettingsItem(
+                                context = context,
+                                hapticFeedback = hapticFeedback,
+                                item = SettingItem(
+                                    icon = MaterialSymbolIcon("dark_mode"),
+                                    title = stringResource(R.string.pause_media_lyrics_screen_off),
+                                    description = stringResource(R.string.pause_media_lyrics_screen_off_desc),
+                                    toggleState = pauseMediaLyricsScreenOff,
+                                    onToggleChange = appSettings::setPauseMediaLyricsScreenOff
+                                )
+                            )
+                        } else null
                     ),
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 )

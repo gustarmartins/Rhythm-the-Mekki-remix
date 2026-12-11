@@ -359,6 +359,7 @@ class AppSettings private constructor(context: Context) {
         // General Broadcast Status Settings (for Tasker, KWGT, etc.)
         private const val KEY_BROADCAST_STATUS_ENABLED = "broadcast_status_enabled"
         private const val KEY_BLUETOOTH_LYRICS_ENABLED = "bluetooth_lyrics_enabled"
+        private const val KEY_PAUSE_MEDIA_LYRICS_SCREEN_OFF = "pause_media_lyrics_screen_off"
         private const val KEY_BLUETOOTH_LYRICS_LEGACY_CAR_MODE_ENABLED = "bluetooth_lyrics_legacy_car_mode_enabled"
         private const val KEY_BLUETOOTH_LYRICS_PREFER_ROMANIZATION = "bluetooth_lyrics_prefer_romanization"
         private const val KEY_BLUETOOTH_LYRICS_TEXT_MODE = "bluetooth_lyrics_text_mode"
@@ -1912,6 +1913,10 @@ class AppSettings private constructor(context: Context) {
         prefs.getBoolean(KEY_BLUETOOTH_LYRICS_ENABLED, BuildConfig.ENABLE_FORK_DEFAULTS)
     )
     val bluetoothLyricsEnabled: StateFlow<Boolean> = _bluetoothLyricsEnabled.asStateFlow()
+    private val _pauseMediaLyricsScreenOff = MutableStateFlow(
+        prefs.getBoolean(KEY_PAUSE_MEDIA_LYRICS_SCREEN_OFF, false)
+    )
+    val pauseMediaLyricsScreenOff: StateFlow<Boolean> = _pauseMediaLyricsScreenOff.asStateFlow()
 
     private val bluetoothDisplayDeviceMonitor by lazy { BluetoothDisplayDeviceMonitor(context) { audioRoutingMode.value == "app" } }
     val connectedUsbAudioOutput: StateFlow<Boolean>
@@ -4295,6 +4300,11 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _bluetoothLyricsEnabled.value = enabled
     }
 
+    fun setPauseMediaLyricsScreenOff(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_PAUSE_MEDIA_LYRICS_SCREEN_OFF, enabled) }
+        _pauseMediaLyricsScreenOff.value = enabled
+    }
+
     fun setBluetoothLyricsLegacyCarModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BLUETOOTH_LYRICS_LEGACY_CAR_MODE_ENABLED, enabled).apply()
         _bluetoothDisplayCompatibilityProfiles.value = loadBluetoothDisplayCompatibilityProfiles()
@@ -6176,6 +6186,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
 
         // General Broadcast Status Settings
         _broadcastStatusEnabled.value = prefs.getBoolean(KEY_BROADCAST_STATUS_ENABLED, false)
+        _pauseMediaLyricsScreenOff.value = prefs.getBoolean(KEY_PAUSE_MEDIA_LYRICS_SCREEN_OFF, false)
         _bluetoothLyricsEnabled.value = prefs.getBoolean(
             KEY_BLUETOOTH_LYRICS_ENABLED,
             BuildConfig.ENABLE_FORK_DEFAULTS
