@@ -79,6 +79,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import chromahub.rhythm.app.util.BluetoothMetadataRateLimiter
 import chromahub.rhythm.app.util.BluetoothLyricsFormatter
+import chromahub.rhythm.app.util.BluetoothLyricsProfile
 import chromahub.rhythm.app.util.shouldUseForwardingBluetoothMetadata
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.LyricsRomanizationPolicy
@@ -5383,14 +5384,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         )
         bluetoothLyricsLoopJob = serviceScope.launch {
             while (isActive) {
+                val profile = appSettings.effectiveBluetoothLyricsProfile()
                 try {
-                    tickBluetoothLyrics()
+                    tickBluetoothLyrics(profile)
                 } catch (e: Exception) {
                     Log.w(TAG, "Bluetooth lyrics tick failed", e)
                 }
-                val configuredIntervalMs = appSettings.effectiveBluetoothLyricsProfile().metadataUpdateIntervalMs
                 delay(
-                    configuredIntervalMs
+                    profile.metadataUpdateIntervalMs
                         .coerceIn(
                             BluetoothLyricsFormatter.MIN_METADATA_UPDATE_INTERVAL_MS,
                             350
@@ -5407,23 +5408,27 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         Log.i(TAG, "Bluetooth lyrics loop stopped")
     }
 
-    private fun ensureServiceLyricsLoaded(song: Song, initialDelayMs: Long = 1200L) {
+    private fun ensureServiceLyricsLoaded(
+        song: Song,
+        initialDelayMs: Long = 1200L,
+        textMode: BluetoothLyricsTextMode = appSettings.effectiveBluetoothLyricsProfile().textMode
+    ) {
+        if (serviceLyricsLoadJob?.isActive == true) return
         val hasLyrics = currentLyricsSongId == song.id &&
             (currentLyricTexts.isNotEmpty() || currentPlainLyricsLines.isNotEmpty())
         val needsBaseLyrics = serviceLyricsLoadedSongId != song.id && !hasLyrics
         val now = SystemClock.elapsedRealtime()
         val needsRomanization =
-            appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.ROMANIZATION &&
+            textMode == BluetoothLyricsTextMode.ROMANIZATION &&
                     serviceRomanizationLoadedSongId != song.id &&
-                    !currentLyricsHaveUsableRomanization(song.id) &&
-                    now >= serviceRomanizationNextRetryAtMs
+                    now >= serviceRomanizationNextRetryAtMs &&
+                    !currentLyricsHaveUsableRomanization(song.id)
         val needsTranslation =
-            appSettings.effectiveBluetoothLyricsProfile().textMode == BluetoothLyricsTextMode.TRANSLATION &&
+            textMode == BluetoothLyricsTextMode.TRANSLATION &&
                 serviceTranslationLoadedSongId != song.id &&
-                !currentLyricsHaveUsableTranslation(song.id) &&
-                now >= serviceTranslationNextRetryAtMs
+                now >= serviceTranslationNextRetryAtMs &&
+                !currentLyricsHaveUsableTranslation(song.id)
         if (!needsBaseLyrics && !needsRomanization && !needsTranslation) return
-        if (serviceLyricsLoadJob?.isActive == true) return
         serviceLyricsLoadJob = serviceScope.launch {
             if (initialDelayMs > 0L) delay(initialDelayMs)
             if (player.currentMediaItem?.mediaId != song.id) return@launch
@@ -5630,7 +5635,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ).toLong()
     }
 
-    private fun tickBluetoothLyrics() {
+    private fun tickBluetoothLyrics(profile: BluetoothLyricsProfile) {
         if (!::player.isInitialized || !::appSettings.isInitialized) return
         val item = player.currentMediaItem ?: return
         val song = serviceBtCanonicalSong?.takeIf { it.id == item.mediaId }
@@ -5648,7 +5653,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             serviceBtCanonicalSong = song
         }
         val delivery = currentLyricsDelivery()
-        publishCanonicalSessionIdentity(song)
+        publishCanonicalSessionIdentity(song, lyrics = delivery.metadata)
         if (!delivery.needsTiming) {
             if (lastServiceBtAppliedSongId != null) restoreServiceBtMetadata(song)
             lastServiceBtLyricLine = null
@@ -5656,11 +5661,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             bluetoothMetadataRateLimiter.reset()
             return
         }
-        ensureServiceLyricsLoaded(song)
-        val profile = appSettings.effectiveBluetoothLyricsProfile()
-        val offsetMs = resolvedBluetoothLyricsOffsetMs()
+        ensureServiceLyricsLoaded(song, textMode = profile.textMode)
         val playbackPositionMs = player.currentPosition
-        val line = resolveServiceBtLyricLine(song.id, playbackPositionMs + offsetMs)
+        val line = resolveServiceBtLyricLine(
+            song.id, playbackPositionMs + profile.offsetMs, profile = profile
+        )
         lastServiceBtLyricSongId = song.id
         lastServiceBtLyricLine = line
         if (!bluetoothMetadataRateLimiter.shouldPublish(
@@ -5692,28 +5697,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun resolveServiceBtLyricLine(
         songId: String,
         positionMs: Long,
-        updateCurrentIndex: Boolean = true
+        updateCurrentIndex: Boolean = true,
+        profile: BluetoothLyricsProfile = appSettings.effectiveBluetoothLyricsProfile()
     ): String? {
         if (currentLyricsSongId != songId) return null
-        val ts = currentLyricTimestamps
-        if (ts.isEmpty() || currentLyricTexts.isEmpty()) return null
-        val pos = positionMs.coerceAtLeast(0L)
-        var idx = -1
-        for (i in ts.indices) {
-            if (ts[i] <= pos) idx = i else break
-        }
-        if (idx < 0) return null
-        val profile = appSettings.effectiveBluetoothLyricsProfile()
-        val effectiveTexts = BluetoothLyricsFormatter.selectTexts(
-            mode = profile.textMode,
-            original = currentLyricTexts,
-            translations = currentLyricTranslations,
-            romanizations = currentLyricRomanizations
-        )
         val resolved = BluetoothLyricsFormatter.resolveLine(
-            positionMs = pos,
-            timestamps = ts,
-            texts = effectiveTexts,
+            positionMs = positionMs,
+            timestamps = currentLyricTimestamps,
+            texts = currentLyricTexts,
+            mode = profile.textMode,
+            translations = currentLyricTranslations,
+            romanizations = currentLyricRomanizations,
             tuning = BluetoothLyricsFormatter.Tuning(
                 maxChunkChars = profile.maxChunkChars,
                 scrollCharsPerSecond = profile.scrollCharsPerSecond,
@@ -5799,9 +5793,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private var lastCanonicalSessionIdentity: List<String>? = null
 
     /** Stable identity for media-session observers, separate from changing display lyrics. */
-    private fun publishCanonicalSessionIdentity(song: Song?) {
+    private fun publishCanonicalSessionIdentity(
+        song: Song?,
+        lyrics: Boolean = ::appSettings.isInitialized && currentLyricsDelivery().metadata
+    ) {
         val session = mediaSession ?: return
-        val lyrics = ::appSettings.isInitialized && currentLyricsDelivery().metadata
         val identity = listOf(song?.id.orEmpty(), song?.title.orEmpty(), song?.artist.orEmpty(),
             song?.album.orEmpty(), lyrics.toString())
         if (identity == lastCanonicalSessionIdentity) return

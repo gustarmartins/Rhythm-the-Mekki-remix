@@ -9,6 +9,51 @@ import org.junit.Test
 class BluetoothLyricsFormatterTest {
 
     @Test
+    fun playbackReadsOnlyTheActiveRowEvenWhenTranslationFallsBackToRomanization() {
+        val reads = mutableListOf<Int>()
+        fun rows(text: String) = object : AbstractList<String>() {
+            override val size = 300
+            override fun get(index: Int): String {
+                reads.add(index)
+                return text
+            }
+        }
+        val line = BluetoothLyricsFormatter.resolveLine(
+            positionMs = 217_400L,
+            timestamps = LongArray(300) { it * 1000L },
+            texts = rows("空"),
+            mode = BluetoothLyricsTextMode.TRANSLATION,
+            translations = rows(""),
+            romanizations = rows("Sora")
+        )
+        assertEquals("Sora", line?.text)
+        assertEquals(listOf(217, 217, 217), reads)
+    }
+
+    @Test
+    fun selectingTheTimedRowMatchesWholeSongSelectionAcrossSeeksAndChunkBoundaries() {
+        val times = longArrayOf(100L, 100L, 1500L, 4500L, 4700L, 9000L)
+        val original = listOf("first", "空", "風吹く", "", "A   long\tline   split over multiple pieces")
+        val translations = listOf("", "Sky", "")
+        val romanizations = listOf("", "", "Kaze fuku")
+        val tuning = BluetoothLyricsFormatter.Tuning(maxChunkChars = 16, scrollCharsPerSecond = 0)
+        val positions = listOf(-1L, 99L, 100L, 1499L, 1500L, 4499L, 4500L, 4700L,
+            6200L, 8200L, 8999L, 9000L, 1500L, 100L)
+        for (mode in BluetoothLyricsTextMode.entries) {
+            val selected = BluetoothLyricsFormatter.selectTexts(mode, original, translations, romanizations)
+            for (position in positions) {
+                assertEquals(
+                    "mode=$mode position=$position",
+                    BluetoothLyricsFormatter.resolveLine(position, times, selected, tuning),
+                    BluetoothLyricsFormatter.resolveLine(
+                        position, times, original, tuning, mode, translations, romanizations
+                    )
+                )
+            }
+        }
+    }
+
+    @Test
     fun carTextMode_selectsOneSupplementalLineAndFallsBackPerLine() {
         val original = listOf("光", "君を待つ")
         val translations = listOf("Light", "")

@@ -65,6 +65,16 @@ object BluetoothLyricsFormatter {
         translations: List<String>,
         romanizations: List<String>
     ): List<String> = original.mapIndexed { index, text ->
+        selectText(mode, text, index, translations, romanizations)
+    }
+
+    private fun selectText(
+        mode: BluetoothLyricsTextMode,
+        text: String,
+        index: Int,
+        translations: List<String>,
+        romanizations: List<String>
+    ): String =
         when (mode) {
             BluetoothLyricsTextMode.ORIGINAL -> text
             BluetoothLyricsTextMode.TRANSLATION ->
@@ -82,13 +92,15 @@ object BluetoothLyricsFormatter {
                     supplemental = romanizations.getOrNull(index)
                 ).orEmpty()
         }
-    }
 
     fun resolveLine(
         positionMs: Long,
         timestamps: LongArray,
         texts: List<String>,
-        tuning: Tuning = Tuning()
+        tuning: Tuning = Tuning(),
+        mode: BluetoothLyricsTextMode = BluetoothLyricsTextMode.ORIGINAL,
+        translations: List<String> = emptyList(),
+        romanizations: List<String> = emptyList()
     ): ResolvedLine? {
         if (timestamps.isEmpty() || texts.isEmpty()) return null
         val position = positionMs.coerceAtLeast(0L)
@@ -98,7 +110,10 @@ object BluetoothLyricsFormatter {
         val start = timestamps[index]
         val end = timestamps.getOrNull(index + 1) ?: (start + DEFAULT_LAST_LINE_MS)
         val duration = (end - start).coerceAtLeast(1L)
-        val chunks = chunksForLine(texts.getOrNull(index).orEmpty(), duration, tuning)
+        // The service calls this on the main thread. Only the visible row needs language selection.
+        val original = texts.getOrNull(index) ?: return null
+        val line = selectText(mode, original, index, translations, romanizations)
+        val chunks = chunksForLine(line, duration, tuning)
         if (chunks.isEmpty()) return null
 
         val progress = (position - start).coerceIn(0L, duration - 1)
@@ -157,8 +172,10 @@ object BluetoothLyricsFormatter {
         return (tuning.maxChunkChars + scrollAllowance).coerceAtLeast(MIN_CHUNK_CHARS)
     }
 
+    private val whitespace = Regex("\\s+")
+
     private fun normalizeText(text: String): String =
-        text.trim().replace(Regex("\\s+"), " ")
+        text.trim().replace(whitespace, " ")
 
     private fun splitByWords(text: String, targetChars: Int): List<String> {
         val chunks = mutableListOf<String>()
@@ -170,7 +187,7 @@ object BluetoothLyricsFormatter {
             current.clear()
         }
 
-        normalizeText(text).split(' ').filter { it.isNotBlank() }.forEach { word ->
+        text.split(' ').filter { it.isNotBlank() }.forEach { word ->
             if (word.length > targetChars) {
                 flushCurrent()
                 word.chunked(targetChars).forEach { chunks.add(it) }
