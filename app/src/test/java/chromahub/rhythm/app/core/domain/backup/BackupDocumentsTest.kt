@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package chromahub.rhythm.app.core.domain.backup
 
+import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
@@ -18,7 +19,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], manifest = Config.NONE)
+@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
 class BackupDocumentsTest {
     @Test
     fun aSavedSettingsDocumentSurvivesClipboardFailureAndHonorsSectionChoices() {

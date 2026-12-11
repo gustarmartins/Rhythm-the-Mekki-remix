@@ -15,6 +15,7 @@ import chromahub.rhythm.app.util.ArtistSeparator
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +24,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +32,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -336,12 +339,17 @@ class StreamingCatalogOptimizationTest {
 
     @Test
     fun testBackgroundLoad_awaitReturnsSafelyEvenIfLoadFails() {
-        val backgroundLoad = BackgroundLoad(scope) {
-            throw IllegalStateException("Cache parse failure simulation")
+        val failure = IllegalStateException("Cache parse failure simulation")
+        val observed = CompletableDeferred<Throwable>()
+        // join() waits for the supervisor child but never consumes an uncaught launch exception.
+        val handler = CoroutineExceptionHandler { _, cause -> observed.complete(cause) }
+        val backgroundLoad = BackgroundLoad(scope + handler) { throw failure }
+        runBlocking {
+            withTimeout(5_000L) {
+                backgroundLoad.await()
+                assertSame(failure, observed.await())
+            }
         }
-
-        // Must not crash or hang caller
-        runBlocking { backgroundLoad.await() }
     }
 
     // -------------------------------------------------------------------------
