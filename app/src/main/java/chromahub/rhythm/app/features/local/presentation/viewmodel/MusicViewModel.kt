@@ -969,6 +969,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _duration = MutableStateFlow(0L)
     val duration: StateFlow<Long> = _duration.asStateFlow()
 
+    val todayListeningMinutes: StateFlow<Int> = combine(
+        playbackStatsRepository.listeningHistory, progress, duration, isPlaying
+    ) { history, position, length, playing ->
+        history.todayMinutes(position, length, playing)
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope,
+        kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
+        0
+    )
+
     // Media loading and seeking states
     private val _isBuffering = MutableStateFlow(false)
     val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()

@@ -70,6 +70,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,8 +101,6 @@ import chromahub.rhythm.app.R
 import chromahub.rhythm.app.core.domain.model.AppMode
 import chromahub.rhythm.app.features.local.presentation.navigation.LocalNavigation
 import chromahub.rhythm.app.shared.data.repository.UserPreferencesRepository
-import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmWavyProgressLoader
 import chromahub.rhythm.app.shared.presentation.viewmodel.AppModeViewModel
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
@@ -311,7 +310,6 @@ private fun RhythmGuardWarningHost(
     musicViewModel: MusicViewModel
 ) {
     val context = LocalContext.current
-    val playbackStatsRepository = remember(context) { PlaybackStatsRepository.getInstance(context) }
 
     var timeoutActivityLaunched by rememberSaveable { mutableStateOf(false) }
 
@@ -387,17 +385,16 @@ private fun RhythmGuardWarningHost(
     val configuredBreakResumeMinutes by appSettings.rhythmGuardBreakResumeMinutes.collectAsState()
     val timeoutCooldownUntilMs by appSettings.rhythmGuardTimeoutCooldownUntilMs.collectAsState()
     val nextAllowedLimit by appSettings.rhythmGuardNextAllowedLimitMinutes.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val songsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTime by appSettings.listeningTime.collectAsState()
 
-    val currentSong by musicViewModel.currentSong.collectAsState()
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
+    val currentSong = musicViewModel.currentSong.collectAsState()
+    val hasSong by remember(currentSong) { derivedStateOf { currentSong.value != null } }
     val currentPlaybackDevice by musicViewModel.currentDevice.collectAsState()
     val currentSystemVolume = rememberSystemMusicVolumeFraction(context)
-    var todayExposureMinutes by remember { mutableIntStateOf(0) }
+    val todayExposureMinutes = if (auraMode == AppSettings.RHYTHM_GUARD_MODE_OFF) {
+        0
+    } else {
+        musicViewModel.todayListeningMinutes.collectAsState().value
+    }
 
     val isSpeakerOutput = currentPlaybackDevice?.id == AudioDeviceManager.DEVICE_SPEAKER
     val shouldApplyVolumeLimitForCurrentOutput = applyVolumeLimitOnSpeaker || !isSpeakerOutput
@@ -427,7 +424,7 @@ private fun RhythmGuardWarningHost(
     val isPostTimeoutCooldownActive = timeoutCooldownUntilMs > System.currentTimeMillis() ||
             appSettings.rhythmGuardTimeoutCooldownUntilMs.value > System.currentTimeMillis()
 
-    val rulesEnabled = auraMode != AppSettings.RHYTHM_GUARD_MODE_OFF && currentSong != null
+    val rulesEnabled = auraMode != AppSettings.RHYTHM_GUARD_MODE_OFF && hasSong
     val volumeWarningEnabled = when (auraMode) {
         AppSettings.RHYTHM_GUARD_MODE_AUTO -> false
         AppSettings.RHYTHM_GUARD_MODE_MANUAL -> manualWarningsEnabled
@@ -554,21 +551,8 @@ private fun RhythmGuardWarningHost(
         }
     }
 
-    LaunchedEffect(dailyListeningStats, songsPlayed, listeningTime, currentProgress, currentDurationMs, currentIsPlaying) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-            (currentProgress * currentDurationMs).toLong()
-        } else {
-            0L
-        }
-        val totalMs = dbDurationMs + activeSessionDurationMs
-        todayExposureMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
-    }
-
-    LaunchedEffect(auraMode, manualWarningsEnabled, currentSong) {
+    // Refreshing metadata on a playing item does not end the listening session.
+    LaunchedEffect(auraMode, manualWarningsEnabled, hasSong) {
         if (auraMode == AppSettings.RHYTHM_GUARD_MODE_OFF) {
             volumeDialogState = null
             breakDialogState = null
@@ -586,8 +570,7 @@ private fun RhythmGuardWarningHost(
             lastAutoClampThresholdPercent = -1
             cancelRhythmGuardAlertNotification(context)
             cancelRhythmGuardTimerNotification(context)
-        }
-        if (currentSong == null) {
+        } else if (!hasSong) {
             volumeDialogState = null
             breakDialogState = null
             pendingBreakStartAtMs = 0L

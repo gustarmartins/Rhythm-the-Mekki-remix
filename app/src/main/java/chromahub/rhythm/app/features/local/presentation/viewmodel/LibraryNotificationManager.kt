@@ -12,6 +12,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import chromahub.rhythm.app.R
@@ -45,7 +46,6 @@ class LibraryNotificationManager(private val context: Application) {
     private val operationNotificationDismissJobs = mutableMapOf<Int, Job>()
     private var mediaScanNotificationJob: Job? = null
     private var mediaScanNotificationSequence: Long = 0L
-    private var lastMediaScanProgressKey: String? = null
     
     private var librarySetupNotificationArmed = false
     private var librarySetupProcessingObserved = false
@@ -177,7 +177,6 @@ class LibraryNotificationManager(private val context: Application) {
     ) {
         mediaScanNotificationSequence = sequence
         mediaScanNotificationJob?.cancel()
-        lastMediaScanProgressKey = null
 
         showOperationProgressNotification(
             notificationId = MEDIA_SCAN_NOTIFICATION_ID,
@@ -186,28 +185,18 @@ class LibraryNotificationManager(private val context: Application) {
             indeterminate = true
         )
 
-        var lastPostTime = 0L
+        val cadence = ScanNotificationCadence()
         mediaScanNotificationJob = scope.launch(Dispatchers.Default) {
             repository.scanProgress.collect { progressState ->
                 if (sequence != mediaScanNotificationSequence) {
                     return@collect
                 }
 
-                val stage = progressState.stage
-                if (stage is ScanPhase.Idle) {
+                if (!cadence.shouldPost(progressState, SystemClock.elapsedRealtime())) {
                     return@collect
                 }
 
-                // Throttle notifications during progress phases to once every 500ms
-                val isProgressStage = stage is ScanPhase.Songs || stage is ScanPhase.Incremental
-                val isLastItem = progressState.total > 0 && progressState.current == progressState.total
-                val currentTime = System.currentTimeMillis()
-                if (isProgressStage && !isLastItem && currentTime - lastPostTime < 500L) {
-                    return@collect
-                }
-                lastPostTime = currentTime
-
-                val stageLabel = when (stage) {
+                val stageLabel = when (progressState.stage) {
                     is ScanPhase.Songs,
                     is ScanPhase.Incremental -> {
                         context.getString(R.string.notification_media_scan_stage_songs)
@@ -242,12 +231,6 @@ class LibraryNotificationManager(private val context: Application) {
                     stageLabel
                 }
 
-                val progressKey = "${stage.displayName}|$safeCurrent|$safeTotal"
-                if (progressKey == lastMediaScanProgressKey) {
-                    return@collect
-                }
-                lastMediaScanProgressKey = progressKey
-
                 showOperationProgressNotification(
                     notificationId = MEDIA_SCAN_NOTIFICATION_ID,
                     title = context.getString(R.string.notification_media_scan_title),
@@ -263,7 +246,6 @@ class LibraryNotificationManager(private val context: Application) {
     fun stopMediaScanProgressNotifications() {
         mediaScanNotificationJob?.cancel()
         mediaScanNotificationJob = null
-        lastMediaScanProgressKey = null
     }
 
     fun clearOperationNotifications() {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
@@ -68,6 +69,31 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
     private val gson = Gson()
     private val historyFile = File(context.applicationContext.filesDir, "playback_history.json")
     private val fileLock = Any()
+    private val historyRevision = MutableStateFlow(0L)
+    private var timeline: ListeningTimeline? = null
+
+    internal val listeningHistory = historyRevision.map { recordedTimeline() }
+
+    private suspend fun recordedTimeline(): ListeningTimeline = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            timeline ?: ListeningTimeline(readEventsLocked().map {
+                PlaybackSpan(it.startMillis(), it.endMillis())
+            }).also { timeline = it }
+        }
+    }
+
+    internal suspend fun todayDurationMs(): Long = recordedTimeline().todayMs()
+
+    private fun historyChangedLocked() {
+        timeline = null
+        historyRevision.value++
+    }
+
+    internal fun restorePlaybackHistory(json: String) = synchronized(fileLock) {
+        historyFile.writeText(json)
+        historyChangedLocked()
+    }
+
     private val eventsType = object : TypeToken<MutableList<PlaybackEvent>>() {}.type
     
     companion object {
@@ -169,17 +195,6 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
      */
     private data class PlaybackSegment(
         val songId: String,
-        val startMillis: Long,
-        val endMillis: Long
-    ) {
-        val durationMs: Long
-            get() = (endMillis - startMillis).coerceAtLeast(0L)
-    }
-    
-    /**
-     * Playback span for overall listening calculation
-     */
-    private data class PlaybackSpan(
         val startMillis: Long,
         val endMillis: Long
     ) {
@@ -713,6 +728,7 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
             if (historyFile.exists()) {
                 historyFile.delete()
             }
+            historyChangedLocked()
         }
         _statsSummary.value = null
     }
@@ -735,7 +751,7 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
         return runCatching {
             val element = gson.fromJson(raw, JsonElement::class.java)
             if (element.isJsonArray) {
-                gson.fromJson<MutableList<PlaybackEvent>>(element, eventsType)
+                gson.fromJson<MutableList<PlaybackEvent?>>(element, eventsType).filterNotNullTo(mutableListOf())
             } else {
                 mutableListOf()
             }
@@ -745,6 +761,7 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
     private fun writeEventsLocked(events: List<PlaybackEvent>) {
         runCatching {
             historyFile.writeText(gson.toJson(events))
+            historyChangedLocked()
         }
     }
     
@@ -776,30 +793,6 @@ class PlaybackStatsRepository private constructor(private val context: Context) 
         segments.add(PlaybackSegment(songId, currentStart, currentEnd))
         
         return segments
-    }
-    
-    private fun mergeSpans(spans: List<PlaybackSpan>): List<PlaybackSpan> {
-        if (spans.isEmpty()) return emptyList()
-        
-        val sorted = spans.sortedBy { it.startMillis }
-        val merged = mutableListOf<PlaybackSpan>()
-        
-        var currentStart = sorted.first().startMillis
-        var currentEnd = sorted.first().endMillis
-        
-        for (i in 1 until sorted.size) {
-            val span = sorted[i]
-            if (span.startMillis <= currentEnd) {
-                currentEnd = max(currentEnd, span.endMillis)
-            } else {
-                merged.add(PlaybackSpan(currentStart, currentEnd))
-                currentStart = span.startMillis
-                currentEnd = span.endMillis
-            }
-        }
-        merged.add(PlaybackSpan(currentStart, currentEnd))
-        
-        return merged
     }
     
     private fun sliceSpanByDay(span: PlaybackSpan, zoneId: ZoneId): List<DaySlice> {

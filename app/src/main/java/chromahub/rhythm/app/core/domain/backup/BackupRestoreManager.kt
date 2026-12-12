@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
@@ -268,8 +269,7 @@ class BackupRestoreManager(
                 val playbackHistoryJson = backupData["playback_history"] as? String
                 if (!playbackHistoryJson.isNullOrBlank()) {
                     try {
-                        val historyFile = File(context.filesDir, "playback_history.json")
-                        historyFile.writeText(playbackHistoryJson)
+                        PlaybackStatsRepository.getInstance(context).restorePlaybackHistory(playbackHistoryJson)
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to restore playback_history.json", e)
                     }

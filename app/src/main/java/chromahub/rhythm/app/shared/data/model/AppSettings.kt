@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.data.model
 
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
@@ -5694,8 +5695,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
                 val playbackHistoryJson = backupData["playback_history"] as? String
                 if (!playbackHistoryJson.isNullOrBlank()) {
                     try {
-                        val historyFile = File(context.filesDir, "playback_history.json")
-                        historyFile.writeText(playbackHistoryJson)
+                        PlaybackStatsRepository.getInstance(context).restorePlaybackHistory(playbackHistoryJson)
                         Log.d("AppSettings", "Restored playback_history.json: ${playbackHistoryJson.length} chars")
                     } catch (e: Exception) {
                         Log.e("AppSettings", "Failed to restore playback_history.json", e)

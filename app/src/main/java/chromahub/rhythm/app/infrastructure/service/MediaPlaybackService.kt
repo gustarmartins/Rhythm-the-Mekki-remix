@@ -92,7 +92,6 @@ import chromahub.rhythm.app.shared.data.model.Playlist
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.shared.presentation.screens.settings.rhythmGuardFormatDurationFromMinutes
 import chromahub.rhythm.app.activities.RhythmGuardTimeoutActivity
 import androidx.core.net.toUri
@@ -764,10 +763,7 @@ btProxy = chromahub.rhythm.app.util.BtCodecInfo.getCodec(this) { info ->
                                 val cooldownMinutes = appSettings.rhythmGuardPostTimeoutCooldownMinutes.value.coerceIn(1, 60)
                                 val cooldownUntilMs = now + cooldownMinutes.toLong() * 60_000L
                                 
-                                val todaySummary = runCatching {
-                                    statsRepository.loadSummary(StatsTimeRange.TODAY)
-                                }.getOrNull()
-                                val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
+                                val dbDurationMs = runCatching { statsRepository.todayDurationMs() }.getOrDefault(0L)
                                 val currentPositionMs = player.currentPosition
                                 val totalMs = dbDurationMs + currentPositionMs
                                 val currentMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
@@ -808,10 +804,7 @@ btProxy = chromahub.rhythm.app.util.BtCodecInfo.getCodec(this) { info ->
                                         policy.recommendedDailyMinutes
                                     }
 
-                                    val todaySummary = runCatching {
-                                        statsRepository.loadSummary(StatsTimeRange.TODAY)
-                                    }.getOrNull()
-                                    val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
+                                    val dbDurationMs = runCatching { statsRepository.todayDurationMs() }.getOrDefault(0L)
                                     val currentPositionMs = player.currentPosition
                                     val totalMs = dbDurationMs + currentPositionMs
                                     val currentMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)

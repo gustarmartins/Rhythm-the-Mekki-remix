@@ -141,8 +141,6 @@ import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmGuardCard
-import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -775,9 +773,6 @@ private fun StreamingHomeBody(
     val rhythmGuardAge by appSettings.rhythmGuardAge.collectAsState()
     val rhythmGuardAlertThresholdMinutes by appSettings.rhythmGuardAlertThresholdMinutes.collectAsState()
     val rhythmGuardTimeoutUntilMs by appSettings.rhythmGuardTimeoutUntilMs.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val persistedSongsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTimeMs by appSettings.listeningTime.collectAsState()
 
     val rhythmGuardPolicy = remember(rhythmGuardAge) { appSettings.getRhythmGuardPolicy(rhythmGuardAge) }
     val rhythmGuardRecommendedMinutes = when (rhythmGuardMode) {
@@ -785,26 +780,6 @@ private fun StreamingHomeBody(
             .takeIf { it > 0 }
             ?: rhythmGuardPolicy.recommendedDailyMinutes
         else -> rhythmGuardPolicy.recommendedDailyMinutes
-    }
-    val playbackStatsRepository = remember(context) { PlaybackStatsRepository.getInstance(context) }
-    var todayListeningMinutes by remember { mutableIntStateOf(0) }
-
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
-
-    LaunchedEffect(dailyListeningStats, persistedSongsPlayed, listeningTimeMs, currentProgress, currentDurationMs, currentIsPlaying) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-            (currentProgress * currentDurationMs).toLong()
-        } else {
-            0L
-        }
-        val totalMs = dbDurationMs + activeSessionDurationMs
-        todayListeningMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
     }
 
     val horizontalPadding = when (widthSizeClass) {
@@ -1192,7 +1167,7 @@ private fun StreamingHomeBody(
                             RhythmGuardCard(
                                 rhythmGuardMode = rhythmGuardMode,
                                 rhythmGuardRecommendedMinutes = rhythmGuardRecommendedMinutes,
-                                todayListeningMinutes = todayListeningMinutes,
+                                todayListeningMinutes = musicViewModel.todayListeningMinutes.collectAsState().value,
                                 isGuardTimeoutActive = isRhythmGuardTimeoutActive,
                                 guardTimeoutRemainingMs = rhythmGuardTimeoutRemainingMs,
                                 onCardClick = onNavigateToRhythmGuard
@@ -1477,9 +1452,6 @@ private fun ModernScrollableContent(
     val rhythmGuardAge by appSettings.rhythmGuardAge.collectAsState()
     val rhythmGuardAlertThresholdMinutes by appSettings.rhythmGuardAlertThresholdMinutes.collectAsState()
     val rhythmGuardTimeoutUntilMs by appSettings.rhythmGuardTimeoutUntilMs.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val persistedSongsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTimeMs by appSettings.listeningTime.collectAsState()
 
     val rhythmGuardPolicy = remember(rhythmGuardAge) { appSettings.getRhythmGuardPolicy(rhythmGuardAge) }
     val rhythmGuardRecommendedMinutes = when (rhythmGuardMode) {
@@ -1487,26 +1459,6 @@ private fun ModernScrollableContent(
             .takeIf { it > 0 }
             ?: rhythmGuardPolicy.recommendedDailyMinutes
         else -> rhythmGuardPolicy.recommendedDailyMinutes
-    }
-    val playbackStatsRepository = remember(context) { PlaybackStatsRepository.getInstance(context) }
-    var todayListeningMinutes by remember { mutableIntStateOf(0) }
-
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
-
-    LaunchedEffect(dailyListeningStats, persistedSongsPlayed, listeningTimeMs, currentProgress, currentDurationMs, currentIsPlaying) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-            (currentProgress * currentDurationMs).toLong()
-        } else {
-            0L
-        }
-        val totalMs = dbDurationMs + activeSessionDurationMs
-        todayListeningMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
     }
 
     // Discover widget card content visibility settings
@@ -1776,7 +1728,7 @@ private fun ModernScrollableContent(
                             RhythmGuardCard(
                                 rhythmGuardMode = rhythmGuardMode,
                                 rhythmGuardRecommendedMinutes = rhythmGuardRecommendedMinutes,
-                                todayListeningMinutes = todayListeningMinutes,
+                                todayListeningMinutes = musicViewModel.todayListeningMinutes.collectAsState().value,
                                 isGuardTimeoutActive = isRhythmGuardTimeoutActive,
                                 guardTimeoutRemainingMs = rhythmGuardTimeoutRemainingMs,
                                 onCardClick = onNavigateToRhythmGuard

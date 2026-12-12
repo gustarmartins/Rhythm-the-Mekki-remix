@@ -200,14 +200,12 @@ fun RhythmGuardSettingsScreen(onBackClick: () -> Unit) {
     var weeklyAverageSessions by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(dailyListeningStats) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
+        val recordedMs = runCatching { playbackStatsRepository.todayDurationMs() }.getOrDefault(0L)
         val weekSummary = runCatching {
             playbackStatsRepository.loadSummary(StatsTimeRange.WEEK)
         }.getOrNull()
 
-        todayExposureMs = todaySummary?.totalDurationMs ?: 0L
+        todayExposureMs = recordedMs
         weeklyAverageSessions = weekSummary?.averageSessionsPerDay ?: 0f
     }
 
