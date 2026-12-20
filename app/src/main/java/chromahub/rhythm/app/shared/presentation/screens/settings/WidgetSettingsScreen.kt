@@ -28,6 +28,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import chromahub.rhythm.app.ui.utils.LazyListStateSaver
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -119,7 +122,14 @@ fun WidgetSettingsScreen(
             onBackClick()
         }
     ) { modifier ->
+        val lazyListState = rememberSaveable(
+            saver = LazyListStateSaver
+        ) {
+            LazyListState()
+        }
+
         LazyColumn(
+            state = lazyListState,
             contentPadding = PaddingValues(bottom = 24.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()),
             modifier = modifier
                 .fillMaxSize()

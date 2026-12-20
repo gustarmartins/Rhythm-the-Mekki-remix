@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import chromahub.rhythm.app.ui.utils.LazyListStateSaver
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,7 +148,14 @@ fun StreamingSettingsScreen(
         title = stringResource(id = R.string.streaming_settings_title),
         headerDisplayMode = 1
     ) { contentModifier ->
+        val lazyListState = rememberSaveable(
+            saver = LazyListStateSaver
+        ) {
+            LazyListState()
+        }
+
         LazyColumn(
+            state = lazyListState,
             modifier = modifier
                 .then(contentModifier)
                 .fillMaxSize()

@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import chromahub.rhythm.app.ui.utils.LazyListStateSaver
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -158,7 +161,14 @@ fun CrossfadeSettingsScreen(
             }
         }
     ) { modifier ->
+        val lazyListState = rememberSaveable(
+            saver = LazyListStateSaver
+        ) {
+            LazyListState()
+        }
+
         LazyColumn(
+            state = lazyListState,
             contentPadding = PaddingValues(bottom = 24.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()),
             modifier = modifier
                 .fillMaxSize()

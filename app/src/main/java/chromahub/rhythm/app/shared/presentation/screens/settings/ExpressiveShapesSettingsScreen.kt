@@ -45,6 +45,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -392,7 +393,14 @@ fun ExpressiveShapesSettingsScreen(onBackClick: () -> Unit) {
             }
         }
     ) { modifier ->
+        val lazyListState = rememberSaveable(
+            saver = LazyListStateSaver
+        ) {
+            LazyListState()
+        }
+
         LazyColumn(
+            state = lazyListState,
             contentPadding = PaddingValues(bottom = 24.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()),
             modifier = modifier
                 .fillMaxSize()
