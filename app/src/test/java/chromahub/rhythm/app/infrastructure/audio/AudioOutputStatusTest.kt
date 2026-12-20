@@ -37,16 +37,18 @@ class AudioOutputStatusTest {
         )
 
         assertEquals(AudioHealthLevel.GOOD, verdict.healthLevel)
-        assertEquals("Audio path OK", verdict.healthLabel)
+        assertEquals("OK", verdict.healthLabel)
+        assertEquals("Speaker · Offload Off", verdict.summaryHeader)
         assertEquals("Off · Software PCM", verdict.offloadTitle)
-        assertEquals("Rhythm DSP: Off (Float 32-bit)", verdict.rhythmDspSummary)
+        assertEquals("Rhythm effects: Off", verdict.rhythmDspSummary)
         assertNull(verdict.btCodecLine)
-        assertTrue(verdict.clippingLine?.contains("No clipping detected") == true)
+        assertNull(verdict.actionHint)
+        assertTrue(verdict.clippingLine?.contains("Clean headroom") == true)
         assertTrue(verdict.warnings.isEmpty())
     }
 
     @Test
-    fun bluetoothA2dpShowsCodecCapabilitiesAndLossyHeadroomWarning() {
+    fun bluetoothA2dpShowsCodecCapabilitiesAndPcmOnlyStatus() {
         val verdict = evaluateAudioOutputStatus(
             AudioOutputStatusSnapshot(
                 route = AudioOutputRouteSnapshot(
@@ -74,13 +76,16 @@ class AudioOutputStatusTest {
             )
         )
 
+        assertEquals("QCY H3 · PCM Only", verdict.summaryHeader)
+        assertEquals("AAC · 44.1 kHz (supports AAC, SBC)", verdict.summaryDetail)
         assertEquals("QCY H3 · Bluetooth A2DP", verdict.routeSummary)
         assertEquals("AAC · 44.1 kHz · 16-bit · Stereo", verdict.btCodecLine)
         assertEquals("Supports: AAC, SBC", verdict.btCapabilitiesLine)
         assertEquals("On · Route uses PCM mixer", verdict.offloadTitle)
         assertEquals(AudioHealthLevel.CAUTION, verdict.healthLevel)
-        assertTrue(verdict.warnings.any { it.contains("Lossy Bluetooth codec (AAC)") && it.contains("AAC/SBC") })
-        assertTrue(verdict.warnings.any { it.contains("PCM mixer") })
+        assertEquals("PCM only", verdict.healthLabel)
+        assertTrue(verdict.actionHint?.contains("Speaker/USB") == true)
+        assertTrue(verdict.warnings.any { it.contains("Bluetooth A2DP") })
     }
 
     @Test
@@ -96,8 +101,9 @@ class AudioOutputStatusTest {
             )
         )
 
-        assertTrue(verdict.btCodecLine?.contains("hidden by Android") == true)
-        assertTrue(verdict.btCapabilitiesLine?.contains("hidden by Android") == true)
+        assertEquals("Codec hidden by Android", verdict.btCodecLine)
+        assertEquals("Bluetooth · Codec hidden by Android", verdict.summaryDetail)
+        assertNull(verdict.btCapabilitiesLine)
     }
 
     @Test
@@ -144,33 +150,49 @@ class AudioOutputStatusTest {
     }
 
     @Test
-    fun clippingAndNearClippingProduceDistinctHealthLevels() {
-        val clipped = evaluateAudioOutputStatus(
+    fun loudMasterStaysOkWhileRealOverloadAndSustainedBoostClippingWarn() {
+        val loudMasterCleanPath = evaluateAudioOutputStatus(
             AudioOutputStatusSnapshot(
                 track = AudioTrackSnapshot(
                     peakDbfs = 0.0f,
-                    clippedSampleCount = 12L,
+                    clippedSampleCount = 5000L,
                     totalScannedSamples = 44100L
                 )
             )
         )
-        assertEquals(AudioHealthLevel.WARNING, clipped.healthLevel)
-        assertEquals("Clipping detected", clipped.healthLabel)
-        assertTrue(clipped.clippingLine?.contains("12 full-scale clipped samples") == true)
-        assertTrue(clipped.warnings.any { it.contains("Lowering volume won't stop digital clipping") })
+        assertEquals(AudioHealthLevel.GOOD, loudMasterCleanPath.healthLevel)
+        assertEquals("OK", loudMasterCleanPath.healthLabel)
+        assertNull(loudMasterCleanPath.actionHint)
+        assertTrue(loudMasterCleanPath.clippingLine?.contains("Loud master") == true)
 
-        val nearClip = evaluateAudioOutputStatus(
+        val boostClip = evaluateAudioOutputStatus(
             AudioOutputStatusSnapshot(
                 track = AudioTrackSnapshot(
-                    peakDbfs = -0.02f,
-                    clippedSampleCount = 0L,
+                    peakDbfs = 0.0f,
+                    clippedSampleCount = 200L,
                     totalScannedSamples = 44100L
-                )
+                ),
+                dsp = DspStatusSnapshot(equalizerEnabled = true)
             )
         )
-        assertEquals(AudioHealthLevel.CAUTION, nearClip.healthLevel)
-        assertEquals("Hot peak / check DSP", nearClip.healthLabel)
-        assertTrue(nearClip.clippingLine?.contains("very hot") == true)
+        assertEquals(AudioHealthLevel.CAUTION, boostClip.healthLevel)
+        assertEquals("Check boost", boostClip.healthLabel)
+        assertTrue(boostClip.actionHint?.contains("EQ/boost") == true)
+
+        val overloaded = evaluateAudioOutputStatus(
+            AudioOutputStatusSnapshot(
+                track = AudioTrackSnapshot(
+                    peakDbfs = 1.4f,
+                    clippedSampleCount = 200L,
+                    totalScannedSamples = 44100L
+                ),
+                dsp = DspStatusSnapshot(equalizerEnabled = true)
+            )
+        )
+        assertEquals(AudioHealthLevel.WARNING, overloaded.healthLevel)
+        assertEquals("Overloaded", overloaded.healthLabel)
+        assertTrue(overloaded.clippingLine?.contains("Overloaded in Rhythm") == true)
+        assertTrue(overloaded.actionHint?.contains("overload") == true)
     }
 
     @Test
@@ -193,13 +215,13 @@ class AudioOutputStatusTest {
         )
 
         assertEquals(AudioHealthLevel.CAUTION, verdict.healthLevel)
-        assertTrue(verdict.rhythmDspSummary.contains("EQ (Platform)"))
-        assertTrue(verdict.rhythmDspSummary.contains("ReplayGain (no tags, +0.0 dB)"))
-        assertTrue(verdict.externalDspSummary.contains("Dolby Atmos, SoundAlive, JamesDSP"))
-        assertTrue(verdict.externalDspSummary.contains("Session #42 broadcast"))
-        assertTrue(verdict.warnings.any { it.contains("no ReplayGain tags") })
+        assertEquals("Stacked EQ", verdict.healthLabel)
+        assertTrue(verdict.rhythmDspSummary.contains("EQ"))
+        assertTrue(verdict.rhythmDspSummary.contains("ReplayGain (untagged +0.0 dB)"))
+        assertEquals("External DSP apps: JamesDSP", verdict.externalDspSummary)
+        assertTrue(verdict.warnings.any { it.contains("no RG tags") })
         assertTrue(verdict.warnings.any { it.contains("Android Auto only") })
-        assertTrue(verdict.warnings.any { it.contains("turning Rhythm EQ off") })
+        assertTrue(verdict.warnings.any { it.contains("turn Rhythm EQ off") })
 
         val omitted = evaluateAudioOutputStatus(
             AudioOutputStatusSnapshot(

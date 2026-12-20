@@ -51,7 +51,6 @@ import chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
 import chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub
 import chromahub.rhythm.app.infrastructure.audio.evaluateAudioOutputStatus
 import chromahub.rhythm.app.infrastructure.audio.formatSampleRate
-import chromahub.rhythm.app.infrastructure.audio.formatSignedDb
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 
@@ -166,7 +165,7 @@ fun AudioOutputStatusCard(
                         }
                     }
                     Text(
-                        text = verdict.offloadTitle,
+                        text = verdict.summaryHeader,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -198,54 +197,23 @@ fun AudioOutputStatusCard(
             }
 
             Text(
-                text = verdict.routeSummary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
+                text = verdict.summaryDetail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            verdict.btCodecLine?.let { codecLine ->
+            verdict.actionHint?.let { hint ->
                 Text(
-                    text = codecLine,
+                    text = hint,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            verdict.btCapabilitiesLine?.let { capsLine ->
-                Text(
-                    text = capsLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            verdict.clippingLine?.let { clipLine ->
-                Text(
-                    text = clipLine,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
                     color = if (verdict.healthLevel == AudioHealthLevel.WARNING) {
                         MaterialTheme.colorScheme.error
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    fontWeight = if (verdict.healthLevel == AudioHealthLevel.WARNING) {
-                        FontWeight.SemiBold
-                    } else {
-                        FontWeight.Normal
+                        MaterialTheme.colorScheme.onSurface
                     }
                 )
             }
-
-            Text(
-                text = verdict.rhythmDspSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = verdict.externalDspSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             if (expanded) {
                 Spacer(modifier = Modifier.height(2.dp))
@@ -259,77 +227,53 @@ fun AudioOutputStatusCard(
                 )
 
                 val track = snapshot.track
-                val offload = snapshot.offload
                 val dsp = snapshot.dsp
-                val sourceLine = buildString {
-                    append(stringResource(R.string.audio_status_track_prefix))
-                    append(": ")
+                val pathLine = buildString {
                     append(track.formatMime?.removePrefix("audio/")?.uppercase() ?: "Idle")
                     if (track.sampleRateHz > 0) {
-                        append(" · ")
+                        append(" ")
                         append(formatSampleRate(track.sampleRateHz))
                     }
-                    if (track.channelCount > 0) {
-                        append(" · ")
-                        append(if (track.channelCount == 1) "Mono" else "${track.channelCount} ch")
-                    }
-                    if (track.bitrateBps > 0) {
-                        append(" · ")
-                        append("${track.bitrateBps / 1000} kbps")
-                    }
-                    track.inputPcmLabel?.let { append(" ($it)") }
-                }
-                Text(
-                    text = sourceLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                val sinkLine = buildString {
-                    append(stringResource(R.string.audio_status_output_prefix))
-                    append(": ")
+                    append(" → ")
                     append(
                         when {
                             track.isActualOffload -> "Hardware Offload"
-                            track.outputEncodingLabel != null -> "${track.outputEncodingLabel} (PCM mixer)"
-                            else -> "Waiting for track"
+                            track.outputEncodingLabel != null -> "${track.outputEncodingLabel} PCM"
+                            else -> "PCM"
                         }
                     )
-                    if (track.audioSessionId > 0) append(" · Session #${track.audioSessionId}")
                 }
                 Text(
-                    text = sinkLine,
+                    text = pathLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                offload.directPlaybackMode?.let { mode ->
+                verdict.clippingLine?.let { clipLine ->
                     Text(
-                        text = "${stringResource(R.string.audio_status_probe_prefix)}: ${offload.probedFormatLabel ?: "Audio"} → $mode",
+                        text = clipLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (verdict.healthLevel == AudioHealthLevel.WARNING) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
 
-                snapshot.btCodec?.codecSpecific1?.let { spec1 ->
-                    Text(
-                        text = "BT codecSpecific1: $spec1",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (dsp.jamesInAppPresetName != null) {
-                    val gainSuffix = dsp.jamesInAppGainDb?.let { " (${formatSignedDb(it.toFloat())} dB)" }.orEmpty()
-                    Text(
-                        text = "In-app JamesDSP: ${dsp.jamesInAppScope} · ${dsp.jamesInAppPresetName}$gainSuffix",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = verdict.rhythmDspSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = verdict.externalDspSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 if (verdict.warnings.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         verdict.warnings.forEach { warning ->
                             Text(
                                 text = "• $warning",
@@ -347,7 +291,7 @@ fun AudioOutputStatusCard(
                 Text(
                     text = verdict.visibilityNote,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                 )
 
                 val launchableApps = dsp.installedDspApps.filter { it.hasLaunchOrPanel }
@@ -372,12 +316,6 @@ fun AudioOutputStatusCard(
                         }
                     }
                 }
-            } else {
-                Text(
-                    text = stringResource(R.string.audio_status_tap_details),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
         }
     }

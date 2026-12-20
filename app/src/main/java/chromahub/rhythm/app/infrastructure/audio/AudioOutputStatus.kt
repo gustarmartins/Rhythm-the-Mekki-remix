@@ -102,6 +102,9 @@ data class AudioOutputStatusSnapshot(
 data class AudioOutputVerdict(
     val healthLevel: AudioHealthLevel,
     val healthLabel: String,
+    val summaryHeader: String,
+    val summaryDetail: String,
+    val actionHint: String?,
     val offloadTitle: String,
     val offloadDetail: String,
     val routeSummary: String,
@@ -114,7 +117,9 @@ data class AudioOutputVerdict(
     val warnings: List<String>
 )
 
-private val LOSSY_BT_CODECS = setOf("SBC", "AAC")
+private const val REAL_OVERLOAD_DBFS = 0.1f
+private const val BOOST_CLIP_MIN_SAMPLES = 64L
+private const val BOOST_CLIP_MIN_RATIO = 0.002
 
 fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputVerdict {
     val route = snapshot.route
@@ -130,6 +135,7 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
         }
         append(route.typeLabel)
     }
+    val shortDeviceName = route.deviceName?.takeIf { it.isNotBlank() } ?: route.typeLabel
 
     val btCodecLine = if (route.isBluetoothA2dp || route.isBleAudio) {
         when {
@@ -144,15 +150,15 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
                 bt.quality?.let { add(it) }
             }.joinToString(" · ")
             bt?.capabilityStatus == BtCodecCapabilityStatus.PRIVILEGED_DENIED ->
-                "Codec hidden by Android (requires privileged permission / CDM association)"
+                "Codec hidden by Android"
             bt?.capabilityStatus == BtCodecCapabilityStatus.PERMISSION_MISSING ->
-                "Codec unavailable (Bluetooth Connect permission missing)"
+                "Bluetooth permission needed"
             bt?.capabilityStatus == BtCodecCapabilityStatus.NO_ACTIVE_DEVICE ->
-                "No active A2DP device reported"
+                "No active BT device"
             route.isBleAudio ->
-                "LE Audio active (codec details not exposed on A2DP API)"
+                "LE Audio"
             else ->
-                "Codec unavailable (waiting for Bluetooth codec status)"
+                "Codec unavailable"
         }
     } else null
 
@@ -161,73 +167,99 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
             bt != null && bt.selectableCodecs.isNotEmpty() ->
                 "Supports: ${bt.selectableCodecs.joinToString(", ")}"
             bt != null && bt.localCodecs.isNotEmpty() ->
-                "Phone supports: ${bt.localCodecs.joinToString(", ")}"
-            bt?.capabilityStatus == BtCodecCapabilityStatus.PRIVILEGED_DENIED ->
-                "Supported codecs: hidden by Android on this device"
+                "Phone: ${bt.localCodecs.joinToString(", ")}"
             else -> null
         }
     } else null
 
+    val offloadShort: String
     val offloadTitle: String
     val offloadDetail: String
     when {
         dsp.usbBitPerfectActive -> {
+            offloadShort = "Bit-Perfect"
             offloadTitle = "Off · USB Bit-Perfect"
-            offloadDetail = "Bypassed so USB DAC receives direct PCM without offload interference."
+            offloadDetail = "Direct USB PCM active; offload stays off."
         }
         !offload.requested && !dsp.liteOffloadEnforced -> {
+            offloadShort = "Offload Off"
             offloadTitle = "Off · Software PCM"
             offloadDetail = if (offload.routeSupportsOffload == false && route.isBluetoothA2dp) {
-                "Bluetooth A2DP on this device uses the PCM mixer, so enabling offload won't engage hardware offload here."
+                "BT A2DP uses PCM mixing on this phone, so offload won't engage here."
             } else if (offload.routeSupportsOffload == true) {
-                "This output route reports compressed offload support for the probed format."
+                "This output supports compressed offload."
             } else {
-                "Audio is decoded in Rhythm and sent via PCM${if (track.isFloatPipeline) " (32-bit float)" else ""}."
+                "Decoded in Rhythm via ${if (track.isFloatPipeline) "32-bit float PCM" else "PCM"}."
             }
         }
         track.audioTrackInitialized && track.isActualOffload -> {
+            offloadShort = "Offload On"
             offloadTitle = "On · Active (Hardware Offload)"
-            offloadDetail = "Active AudioTrack is running compressed hardware offload."
+            offloadDetail = "Hardware offload is running for this track."
         }
         !offload.eligible -> {
             val activeBlockers = offload.blockers.filterNot { it == "Toggle off" }
+            offloadShort = "Offload Blocked"
             offloadTitle = "On · Blocked"
             offloadDetail = if (activeBlockers.isNotEmpty()) {
-                "Blocked by: ${activeBlockers.joinToString(", ")}"
+                "Blocked by ${activeBlockers.joinToString(", ")}."
             } else {
                 "Blocked by active playback settings."
             }
         }
         offload.routeSupportsOffload == false -> {
+            offloadShort = "PCM Only"
             offloadTitle = "On · Route uses PCM mixer"
-            offloadDetail = "Eligible in Rhythm, but ${route.typeLabel} does not engage compressed offload for ${offload.probedFormatLabel ?: "this format"}."
+            offloadDetail = "${route.typeLabel} uses PCM mixing on this phone instead of offload."
         }
         track.audioTrackInitialized && !track.isActualOffload -> {
+            offloadShort = "PCM Fallback"
             offloadTitle = "On · Fallback to PCM"
-            offloadDetail = "Rhythm requested offload, but Android opened a standard PCM AudioTrack for this track/route."
+            offloadDetail = "Requested offload, but Android opened standard PCM for this track."
         }
         else -> {
+            offloadShort = "Offload On"
             offloadTitle = "On · Requested"
-            offloadDetail = "Waiting for playback track initialization to confirm hardware offload vs PCM fallback."
+            offloadDetail = "Waiting for playback to confirm offload vs PCM."
         }
     }
 
-    val clippingDetected = track.peakDbfs != null &&
-        (track.clippedSampleCount > 0L || track.peakDbfs >= -0.05f)
+    val rhythmBoostActive = dsp.equalizerEnabled ||
+        dsp.bassBoostEnabled ||
+        dsp.spatializerEnabled ||
+        dsp.jamesInAppActive ||
+        (dsp.replayGainEnabled && ((dsp.replayGainGainDb ?: dsp.replayGainUntaggedPreampDb) > 0.1f))
+
+    val peakDb = track.peakDbfs
+    val clippedRatio = if (track.totalScannedSamples > 0L) {
+        track.clippedSampleCount.toDouble() / track.totalScannedSamples.toDouble()
+    } else 0.0
+    val isOverloadedInRhythm = peakDb != null && peakDb >= REAL_OVERLOAD_DBFS
+    val isSustainedBoostClipping = rhythmBoostActive &&
+        track.totalScannedSamples > 0L &&
+        track.clippedSampleCount >= BOOST_CLIP_MIN_SAMPLES &&
+        clippedRatio >= BOOST_CLIP_MIN_RATIO
+    val isLoudMasterOnly = !isOverloadedInRhythm &&
+        !isSustainedBoostClipping &&
+        peakDb != null &&
+        (track.clippedSampleCount > 0L || peakDb >= -0.1f)
+
     val clippingLine = when {
-        track.totalScannedSamples <= 0L || track.peakDbfs == null -> null
-        track.clippedSampleCount > 0L ->
-            "Peak ${formatDb(track.peakDbfs)} dBFS · ${track.clippedSampleCount} full-scale clipped sample${if (track.clippedSampleCount == 1L) "" else "s"}"
-        track.peakDbfs >= -0.05f ->
-            "Peak ${formatDb(track.peakDbfs)} dBFS (very hot / near clipping)"
+        track.totalScannedSamples <= 0L || peakDb == null -> null
+        isOverloadedInRhythm ->
+            "Peak ${formatSignedDb(peakDb)} dBFS · Overloaded in Rhythm"
+        isSustainedBoostClipping ->
+            "Peak ${formatDb(peakDb)} dBFS · Heavy peaks with Rhythm boost on"
+        isLoudMasterOnly ->
+            "Peak ${formatDb(peakDb)} dBFS · Loud master (Rhythm isn't clipping)"
         else ->
-            "Peak ${formatDb(track.peakDbfs)} dBFS · No clipping detected in Rhythm output"
+            "Peak ${formatDb(peakDb)} dBFS · Clean headroom"
     }
 
     val rhythmActiveStages = buildList {
         if (dsp.usbBitPerfectActive) add("USB Bit-Perfect")
-        if (dsp.equalizerEnabled) add(if (dsp.platformEqualizerAttached) "EQ (Platform)" else "EQ")
-        if (dsp.bassBoostEnabled) add("Bass Boost (${dsp.bassBoostStrength / 10}%)")
+        if (dsp.equalizerEnabled) add("EQ")
+        if (dsp.bassBoostEnabled) add("Bass ${dsp.bassBoostStrength / 10}%")
         if (dsp.spatializerEnabled) add("Spatializer")
         if (dsp.monoAudioEnabled) add("Mono")
         if (dsp.replayGainEnabled) {
@@ -236,7 +268,7 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
                 if (dsp.replayGainGainDb != null) {
                     append(" ${formatSignedDb(dsp.replayGainGainDb)} dB")
                 } else if (dsp.replayGainHasTags == false) {
-                    append(" (no tags, ${formatSignedDb(dsp.replayGainUntaggedPreampDb)} dB)")
+                    append(" (untagged ${formatSignedDb(dsp.replayGainUntaggedPreampDb)} dB)")
                 }
             }
             add(rgDetail)
@@ -250,89 +282,107 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
         if (dsp.playbackRateModified) add("Speed/Pitch")
     }
     val rhythmDspSummary = if (rhythmActiveStages.isEmpty()) {
-        val pipeline = when {
-            track.isActualOffload -> "Offload"
-            track.isFloatPipeline -> "Float 32-bit"
-            track.outputEncodingLabel != null -> track.outputEncodingLabel
-            else -> "Clean PCM"
-        }
-        "Rhythm DSP: Off ($pipeline)"
+        "Rhythm effects: Off"
     } else {
-        "Rhythm DSP: ${rhythmActiveStages.joinToString(" · ")}"
+        "Rhythm effects: ${rhythmActiveStages.joinToString(" · ")}"
     }
 
-    val detectedExternalNames = buildList {
-        dsp.systemEffectDescriptors.forEach { add(it) }
-        dsp.installedDspApps.forEach { app ->
-            if (none { it.equals(app.label, ignoreCase = true) }) add(app.label)
-        }
-    }
-    val externalDspSummary = buildString {
-        if (detectedExternalNames.isEmpty()) {
-            append("External / OEM DSP: None detected")
-        } else {
-            append("System / External DSP detected: ${detectedExternalNames.joinToString(", ")}")
-        }
-        if (dsp.externalEffectSessionSent > 0) {
-            append(" · Session #${dsp.externalEffectSessionSent} broadcast")
-        }
+    val installedExternalNames = dsp.installedDspApps.map { it.label }.distinct()
+    val externalDspSummary = if (installedExternalNames.isEmpty()) {
+        "External DSP apps: None"
+    } else {
+        "External DSP apps: ${installedExternalNames.joinToString(", ")}"
     }
 
-    val visibilityNote =
-        "Android blocks non-root apps from reading live ON/OFF or EQ state of external & OEM DSPs (Dolby Atmos, SoundAlive, JamesDSP)."
+    val visibilityNote = "Android hides live On/Off state of external DSP apps."
+
+    val hasStackedEq = dsp.platformEqualizerAttached && dsp.installedDspApps.any { it.packageName == "james.dsp" }
+    val offloadBlocked = offload.requested && !offload.eligible && !dsp.usbBitPerfectActive
+    val offloadPcmOnBt = offload.requested && offload.routeSupportsOffload == false && route.isBluetoothA2dp
 
     val warnings = buildList {
-        if (track.clippedSampleCount > 0L) {
-            add("Audio hits 0 dBFS inside Rhythm's output (hot/clipped master or boost). Lowering volume won't stop digital clipping. Check OEM EQ/Dolby or use ReplayGain / JamesDSP negative postgain.")
-        } else if (track.peakDbfs != null && track.peakDbfs >= -0.05f) {
-            add("Track peaks near 0 dBFS with little headroom. Adding bass/EQ downstream (Dolby, SoundAlive, or JamesDSP) can clip even at quiet volume.")
+        if (isOverloadedInRhythm) {
+            add("Rhythm output exceeds 0 dBFS. Lower EQ/preamp or add negative ReplayGain headroom.")
+        } else if (isSustainedBoostClipping) {
+            add("Rhythm boosts are pushing a loud track into 0 dBFS. Lower EQ/bass boost.")
         }
-        if (dsp.replayGainEnabled && dsp.replayGainHasTags == false && kotlin.math.abs(dsp.replayGainUntaggedPreampDb) < 0.1f) {
-            add("ReplayGain is ON, but this track has no ReplayGain tags (0 dB untagged preamp).")
+        if (hasStackedEq) {
+            add("Rhythm EQ is active while JamesDSP is installed — turn Rhythm EQ off to avoid stacking.")
         }
-        if (dsp.jamesInAppScope == "PROJECTION" && !dsp.jamesInAppActive) {
-            add("In-app JamesDSP preset is set to Android Auto only (inactive on phone/Bluetooth).")
-        }
-        if (dsp.jamesInAppActive && dsp.jamesInAppOmittedStages.isNotEmpty()) {
-            add("In-app JamesDSP skips: ${dsp.jamesInAppOmittedStages.joinToString(", ")} (EQ/postgain/limiter only).")
-        }
-        if (offload.requested && offload.routeSupportsOffload == false && route.isBluetoothA2dp) {
-            add("Audio Offload is ON, but ${route.typeLabel} on this device routes through the PCM mixer.")
-        }
-        if (offload.requested && !offload.eligible && !dsp.usbBitPerfectActive) {
+        if (offloadBlocked) {
             val activeBlockers = offload.blockers.filterNot { it == "Toggle off" }
             if (activeBlockers.isNotEmpty()) {
-                add("Audio Offload is blocked by ${activeBlockers.joinToString(", ")}.")
+                add("Offload is blocked by ${activeBlockers.joinToString(", ")}.")
             }
         }
-        if (route.isBluetoothA2dp && bt?.codec?.uppercase(Locale.US) in LOSSY_BT_CODECS) {
-            val extra = if (bt?.selectableCodecs?.isNotEmpty() == true && bt.selectableCodecs.all { it.uppercase(Locale.US) in LOSSY_BT_CODECS }) {
-                " (this headset only advertises ${bt.selectableCodecs.joinToString("/")})"
-            } else ""
-            add("Lossy Bluetooth codec (${bt?.codec})$extra — keep headroom before encoding to avoid bass distortion.")
+        if (offloadPcmOnBt) {
+            add("Offload toggle won't engage on Bluetooth A2DP on this phone.")
         }
-        if (dsp.platformEqualizerAttached && dsp.installedDspApps.any { it.packageName == "james.dsp" }) {
-            add("Rhythm's platform Equalizer is attached while JamesDSP is installed; turning Rhythm EQ off avoids stacking effects.")
+        if (dsp.replayGainEnabled && dsp.replayGainHasTags == false && kotlin.math.abs(dsp.replayGainUntaggedPreampDb) < 0.1f) {
+            add("ReplayGain is ON, but this song has no RG tags (0 dB applied).")
+        }
+        if (dsp.jamesInAppScope == "PROJECTION" && !dsp.jamesInAppActive) {
+            add("In-app JamesDSP is set to Android Auto only.")
+        }
+        if (dsp.jamesInAppActive && dsp.jamesInAppOmittedStages.isNotEmpty()) {
+            add("In-app JamesDSP skips: ${dsp.jamesInAppOmittedStages.joinToString(", ")}.")
+        }
+        if (isLoudMasterOnly && installedExternalNames.isNotEmpty()) {
+            add("Loud track (0 dBFS) — if it sounds distorted, check external EQ/Dolby/SoundAlive.")
         }
     }
 
     val healthLevel = when {
-        track.clippedSampleCount > 0L -> AudioHealthLevel.WARNING
-        clippingDetected -> AudioHealthLevel.CAUTION
-        dsp.platformEqualizerAttached && dsp.installedDspApps.any { it.packageName == "james.dsp" } -> AudioHealthLevel.CAUTION
-        offload.requested && !offload.eligible && !dsp.usbBitPerfectActive -> AudioHealthLevel.CAUTION
-        offload.requested && offload.routeSupportsOffload == false && route.isBluetoothA2dp -> AudioHealthLevel.CAUTION
+        isOverloadedInRhythm -> AudioHealthLevel.WARNING
+        isSustainedBoostClipping || hasStackedEq || offloadBlocked || offloadPcmOnBt -> AudioHealthLevel.CAUTION
         else -> AudioHealthLevel.GOOD
     }
-    val healthLabel = when (healthLevel) {
-        AudioHealthLevel.WARNING -> "Clipping detected"
-        AudioHealthLevel.CAUTION -> if (clippingDetected) "Hot peak / check DSP" else "Check route / DSP"
-        AudioHealthLevel.GOOD -> "Audio path OK"
+    val healthLabel = when {
+        isOverloadedInRhythm -> "Overloaded"
+        isSustainedBoostClipping -> "Check boost"
+        hasStackedEq -> "Stacked EQ"
+        offloadBlocked -> "Offload blocked"
+        offloadPcmOnBt -> "PCM only"
+        else -> "OK"
+    }
+    val summaryHeader = "$shortDeviceName · $offloadShort"
+    val summaryDetail = when {
+        route.isBluetoothA2dp && bt?.codec != null -> buildString {
+            append(bt.codec)
+            bt.sampleRateHz?.let { append(" · ").append(formatSampleRate(it)) }
+            bt.quality?.let { append(" · ").append(it) }
+            if (bt.selectableCodecs.isNotEmpty()) {
+                append(" (supports ").append(bt.selectableCodecs.joinToString(", ")).append(")")
+            }
+        }
+        route.isBluetoothA2dp && bt?.capabilityStatus == BtCodecCapabilityStatus.PRIVILEGED_DENIED ->
+            "Bluetooth · Codec hidden by Android"
+        route.isBluetoothA2dp ->
+            "Bluetooth A2DP"
+        route.isBleAudio ->
+            "Bluetooth LE Audio"
+        route.isUsb && dsp.usbBitPerfectActive ->
+            "USB DAC · Direct PCM"
+        route.isUsb ->
+            "USB Audio"
+        else ->
+            track.outputEncodingLabel?.let { "$it PCM" } ?: route.typeLabel
+    }
+    val actionHint = when {
+        isOverloadedInRhythm -> "Lower EQ or preamp to stop digital overload."
+        isSustainedBoostClipping -> "Lower Rhythm EQ/boost on this loud track."
+        hasStackedEq -> "Turn Rhythm EQ off while JamesDSP is installed."
+        offloadBlocked -> warnings.firstOrNull()
+        offloadPcmOnBt -> "Offload only works on Speaker/USB on this phone."
+        else -> null
     }
 
     return AudioOutputVerdict(
         healthLevel = healthLevel,
         healthLabel = healthLabel,
+        summaryHeader = summaryHeader,
+        summaryDetail = summaryDetail,
+        actionHint = actionHint,
         offloadTitle = offloadTitle,
         offloadDetail = offloadDetail,
         routeSummary = routeSummary,
