@@ -2483,6 +2483,11 @@
     <string name="audio_status_probe_prefix">Route probe</string>
     <string name="audio_status_open_app">Open %1$s</string>
     <string name="audio_status_open_failed">Unable to open DSP app</string>
+    <string name="audio_status_root_reads">Root audio reads (su)</string>
+    <string name="audio_status_root_reads_desc">Hidden BT codecs &amp; live DSP state</string>
+    <string name="audio_status_copy_report">Copy report</string>
+    <string name="audio_status_report_copied">Audio status copied</string>
+    <string name="audio_status_mixer_prefix">Mixer</string>
     <string name="settings_audio_routing_mode">Audio Output Routing</string>
     <string name="settings_audio_routing_mode_desc">Configure stream routing and bit-perfect DAC output</string>
     <string name="audio_routing_default">Standard (System Default)</string>

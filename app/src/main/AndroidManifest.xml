@@ -33,6 +33,7 @@
     <queries>
         <provider android:authorities="androidx.car.app.connection" />
         <package android:name="james.dsp" />
+        <package android:name="dev.gustar.jamescontrol" />
         <package android:name="com.sec.android.app.soundalive" />
         <package android:name="com.dolby.daxappui" />
         <package android:name="com.dolby.daxservice" />

@@ -239,6 +239,92 @@ class AudioOutputStatusTest {
     }
 
     @Test
+    fun rootStatusOverridesPrivilegedDenialAndFlagsDspConflicts() {
+        val rootBt = BtCodecInfo(
+            codec = "AAC",
+            sampleRateHz = 44100,
+            channelConfig = 12,
+            bitsPerSample = 16,
+            quality = null,
+            selectableCodecs = listOf("AAC", "SBC"),
+            codecSpecific1 = 133L,
+            capabilityStatus = BtCodecCapabilityStatus.AVAILABLE,
+            deviceName = "QCY H3"
+        )
+        val cleanWithRootOff = evaluateAudioOutputStatus(
+            AudioOutputStatusSnapshot(
+                route = AudioOutputRouteSnapshot(typeLabel = "Bluetooth A2DP", deviceName = "QCY H3", isBluetoothA2dp = true),
+                btCodec = BtCodecInfo.unavailable(BtCodecCapabilityStatus.PRIVILEGED_DENIED, "QCY H3"),
+                track = AudioTrackSnapshot(peakDbfs = 0.0f, clippedSampleCount = 5000L, totalScannedSamples = 44100L),
+                offload = OffloadProbeSnapshot(requested = true, eligible = true, routeSupportsOffload = null),
+                dsp = DspStatusSnapshot(
+                    platformEqualizerAttached = true,
+                    installedDspApps = listOf(InstalledDspApp("james.dsp", "JamesDSP", true))
+                ),
+                rootStatus = RootAudioSnapshot(
+                    attempted = true,
+                    available = true,
+                    btCodec = rootBt,
+                    policy = RootAudioPolicySnapshot(btOffloadEnabled = false),
+                    dolbyEnabled = false,
+                    dolbyProfile = 5,
+                    jamesDsp = RootJamesDspSnapshot(installed = true, enabled = false)
+                )
+            )
+        )
+        assertEquals("AAC · 44.1 kHz (supports AAC, SBC)", cleanWithRootOff.summaryDetail)
+        assertEquals("JamesDSP: OFF · Dolby: OFF", cleanWithRootOff.externalDspSummary)
+        assertEquals("Live root readback active", cleanWithRootOff.visibilityNote)
+        assertEquals("PCM only", cleanWithRootOff.healthLabel)
+        assertFalse(cleanWithRootOff.warnings.any { it.contains("turn Rhythm EQ off") })
+        assertFalse(cleanWithRootOff.warnings.any { it.contains("check external EQ/Dolby/SoundAlive") })
+
+        val conflict = evaluateAudioOutputStatus(
+            AudioOutputStatusSnapshot(
+                dsp = DspStatusSnapshot(installedDspApps = listOf(InstalledDspApp("james.dsp", "JamesDSP", true))),
+                rootStatus = RootAudioSnapshot(
+                    attempted = true,
+                    available = true,
+                    dolbyEnabled = true,
+                    dolbyProfile = 2,
+                    jamesDsp = RootJamesDspSnapshot(installed = true, enabled = true, postGainDb = -6.5, limiterThresholdDb = -1.5)
+                )
+            )
+        )
+        assertEquals(AudioHealthLevel.CAUTION, conflict.healthLevel)
+        assertEquals("DSP conflict", conflict.healthLabel)
+        assertEquals("JamesDSP: ON (-6.5 dB, lim -1.5 dB) · Dolby: ON (Music)", conflict.externalDspSummary)
+        assertTrue(conflict.warnings.any { it.contains("both ON") })
+
+        val dolbyLoud = evaluateAudioOutputStatus(
+            AudioOutputStatusSnapshot(
+                track = AudioTrackSnapshot(peakDbfs = 0.0f, clippedSampleCount = 100L, totalScannedSamples = 44100L),
+                rootStatus = RootAudioSnapshot(
+                    attempted = true,
+                    available = true,
+                    dolbyEnabled = true,
+                    dolbyProfile = 2,
+                    jamesDsp = RootJamesDspSnapshot(installed = true, enabled = false)
+                )
+            )
+        )
+        assertEquals("Dolby + loud track", dolbyLoud.healthLabel)
+
+        val noHeadroom = evaluateAudioOutputStatus(
+            AudioOutputStatusSnapshot(
+                track = AudioTrackSnapshot(peakDbfs = 0.0f, clippedSampleCount = 100L, totalScannedSamples = 44100L),
+                rootStatus = RootAudioSnapshot(
+                    attempted = true,
+                    available = true,
+                    dolbyEnabled = false,
+                    jamesDsp = RootJamesDspSnapshot(installed = true, enabled = true, postGainDb = 0.0, limiterThresholdDb = -0.1)
+                )
+            )
+        )
+        assertEquals("No headroom", noHeadroom.healthLabel)
+    }
+
+    @Test
     fun btCodecHelpersAndFormattersBehaveDeterministically() {
         assertEquals(
             listOf("LDAC", "LHDC V5", "aptX HD", "AAC", "SBC"),

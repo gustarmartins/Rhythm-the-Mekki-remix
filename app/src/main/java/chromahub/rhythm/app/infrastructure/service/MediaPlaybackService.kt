@@ -198,6 +198,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private var btInfo: chromahub.rhythm.app.util.BtCodecInfo? = null
     private var btProxy: chromahub.rhythm.app.util.BtCodecInfo.Companion.Proxy? = null
     private var audioOutputDeviceCallback: android.media.AudioDeviceCallback? = null
+    private var rootDiagnosticsJob: Job? = null
+    private var lastRootDiagnosticsAtMs: Long = 0L
+    private val rootDiagnosticsCooldownMs: Long = 1_500L
 
     var currentLyricTexts: List<String> = emptyList()
     var currentLyricTranslations: List<String> = emptyList()
@@ -338,7 +341,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         null
     }
 
-    private fun refreshAudioOutputDiagnostics() {
+    private fun refreshAudioOutputDiagnostics(forceRoot: Boolean = false) {
         try {
             val preferUsb = ::appSettings.isInitialized && appSettings.audioRoutingMode.value == "app"
             val route = chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
@@ -382,8 +385,40 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                     installedDspApps = installedDspApps
                 )
             }
+
+            refreshRootAudioDiagnostics(force = forceRoot)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to refresh audio output diagnostics", e)
+        }
+    }
+
+    private fun refreshRootAudioDiagnostics(force: Boolean = false) {
+        if (!::appSettings.isInitialized || !appSettings.rootAudioEcosystemEnabled.value) {
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && (rootDiagnosticsJob?.isActive == true ||
+                (lastRootDiagnosticsAtMs > 0L && now - lastRootDiagnosticsAtMs < rootDiagnosticsCooldownMs))
+        ) {
+            return
+        }
+        if (force) {
+            rootDiagnosticsJob?.cancel()
+        }
+        lastRootDiagnosticsAtMs = now
+        val route = chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.snapshot.value.route
+        val btName = resolveActiveBtDeviceName()
+        rootDiagnosticsJob = serviceScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                chromahub.rhythm.app.infrastructure.audio.RootAudioDiagnostics.collect(route, btName)
+            }
+            if (!appSettings.rootAudioEcosystemEnabled.value) {
+                chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateRootStatus(
+                    chromahub.rhythm.app.infrastructure.audio.RootAudioSnapshot()
+                )
+                return@launch
+            }
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateRootStatus(result)
         }
     }
 
@@ -817,7 +852,20 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
             am?.registerAudioDeviceCallback(deviceCallback, android.os.Handler(android.os.Looper.getMainLooper()))
             audioOutputDeviceCallback = deviceCallback
             chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.setRefreshHandler {
-                refreshAudioOutputDiagnostics()
+                refreshAudioOutputDiagnostics(forceRoot = true)
+            }
+            serviceScope.launch {
+                appSettings.rootAudioEcosystemEnabled.collect { enabled ->
+                    if (enabled) {
+                        refreshRootAudioDiagnostics(force = true)
+                    } else {
+                        rootDiagnosticsJob?.cancel()
+                        rootDiagnosticsJob = null
+                        chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateRootStatus(
+                            chromahub.rhythm.app.infrastructure.audio.RootAudioSnapshot()
+                        )
+                    }
+                }
             }
             refreshAudioOutputDiagnostics()
         } catch (e: Exception) {
@@ -4287,6 +4335,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         updateLayoutJob?.cancel()
         sleepTimerJob?.cancel()
         audioEffectsInitJob?.cancel()
+        rootDiagnosticsJob?.cancel()
         cancelSleepTimerProgressNotification()
         serviceScope.cancel()
         

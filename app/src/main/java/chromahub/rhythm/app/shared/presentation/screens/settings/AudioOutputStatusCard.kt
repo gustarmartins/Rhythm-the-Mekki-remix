@@ -5,6 +5,9 @@
 
 package chromahub.rhythm.app.shared.presentation.screens.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -30,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,10 +54,16 @@ import chromahub.rhythm.app.R
 import chromahub.rhythm.app.infrastructure.audio.AudioHealthLevel
 import chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
 import chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub
+import chromahub.rhythm.app.infrastructure.audio.RootAudioDiagnostics
+import chromahub.rhythm.app.infrastructure.audio.RootAudioSnapshot
 import chromahub.rhythm.app.infrastructure.audio.evaluateAudioOutputStatus
 import chromahub.rhythm.app.infrastructure.audio.formatSampleRate
+import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,8 +72,23 @@ fun AudioOutputStatusCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appSettings = remember(context) { AppSettings.getInstance(context) }
+    val rootEnabled by appSettings.rootAudioEcosystemEnabled.collectAsState()
     val snapshot by AudioOutputStatusHub.snapshot.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
+
+    fun collectRootFallbackIfUnbound(route: chromahub.rhythm.app.infrastructure.audio.AudioOutputRouteSnapshot) {
+        if (!rootEnabled || AudioOutputStatusHub.hasRefreshHandler()) return
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                RootAudioDiagnostics.collect(route, route.deviceName)
+            }
+            if (appSettings.rootAudioEcosystemEnabled.value) {
+                AudioOutputStatusHub.updateRootStatus(result)
+            }
+        }
+    }
 
     fun refreshNow() {
         val route = AudioOutputDiagnosticsCollector.readRouteSnapshot(context, preferUsbOutput)
@@ -90,7 +116,11 @@ fun AudioOutputStatusCard(
                 )
             )
         }
-        AudioOutputStatusHub.requestRefresh()
+        if (AudioOutputStatusHub.hasRefreshHandler()) {
+            AudioOutputStatusHub.requestRefresh()
+        } else {
+            collectRootFallbackIfUnbound(route)
+        }
     }
 
     LaunchedEffect(preferUsbOutput) {
@@ -272,6 +302,24 @@ fun AudioOutputStatusCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                val rootPolicy = snapshot.rootStatus.policy
+                if (snapshot.rootStatus.available && rootPolicy.mixerFormat != null) {
+                    val mixerLine = buildString {
+                        append(stringResource(R.string.audio_status_mixer_prefix))
+                        append(": ")
+                        if (rootPolicy.mixerSampleRateHz > 0) {
+                            append(formatSampleRate(rootPolicy.mixerSampleRateHz))
+                            append(" · ")
+                        }
+                        append(rootPolicy.mixerFormat)
+                    }
+                    Text(
+                        text = mixerLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 if (verdict.warnings.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         verdict.warnings.forEach { warning ->
@@ -288,6 +336,51 @@ fun AudioOutputStatusCard(
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.audio_status_root_reads),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.audio_status_root_reads_desc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = rootEnabled,
+                        onCheckedChange = { enabled ->
+                            appSettings.setRootAudioEcosystemEnabled(enabled)
+                            if (enabled) {
+                                if (AudioOutputStatusHub.hasRefreshHandler()) {
+                                    AudioOutputStatusHub.requestRefresh()
+                                } else {
+                                    val route = snapshot.route
+                                    coroutineScope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            RootAudioDiagnostics.collect(route, route.deviceName)
+                                        }
+                                        if (appSettings.rootAudioEcosystemEnabled.value) {
+                                            AudioOutputStatusHub.updateRootStatus(result)
+                                        }
+                                    }
+                                }
+                            } else {
+                                AudioOutputStatusHub.updateRootStatus(RootAudioSnapshot())
+                            }
+                        }
+                    )
+                }
+
                 Text(
                     text = verdict.visibilityNote,
                     style = MaterialTheme.typography.labelSmall,
@@ -295,25 +388,32 @@ fun AudioOutputStatusCard(
                 )
 
                 val launchableApps = dsp.installedDspApps.filter { it.hasLaunchOrPanel }
-                if (launchableApps.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        launchableApps.forEach { app ->
-                            AssistChip(
-                                onClick = {
-                                    val intent = AudioOutputDiagnosticsCollector.buildOpenDspIntent(context, app.packageName)
-                                    if (intent != null) {
-                                        runCatching { context.startActivity(intent) }
-                                            .onFailure {
-                                                Toast.makeText(context, R.string.audio_status_open_failed, Toast.LENGTH_SHORT).show()
-                                            }
-                                    }
-                                },
-                                label = { Text(stringResource(R.string.audio_status_open_app, app.label)) }
-                            )
-                        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AssistChip(
+                        onClick = {
+                            val report = RootAudioDiagnostics.formatDiagnosticReport(snapshot, verdict)
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Rhythm audio status", report))
+                            Toast.makeText(context, R.string.audio_status_report_copied, Toast.LENGTH_SHORT).show()
+                        },
+                        label = { Text(stringResource(R.string.audio_status_copy_report)) }
+                    )
+                    launchableApps.forEach { app ->
+                        AssistChip(
+                            onClick = {
+                                val intent = AudioOutputDiagnosticsCollector.buildOpenDspIntent(context, app.packageName)
+                                if (intent != null) {
+                                    runCatching { context.startActivity(intent) }
+                                        .onFailure {
+                                            Toast.makeText(context, R.string.audio_status_open_failed, Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            label = { Text(stringResource(R.string.audio_status_open_app, app.label)) }
+                        )
                     }
                 }
             }

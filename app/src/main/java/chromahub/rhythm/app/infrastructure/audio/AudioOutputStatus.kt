@@ -96,7 +96,8 @@ data class AudioOutputStatusSnapshot(
     val btCodec: BtCodecInfo? = null,
     val track: AudioTrackSnapshot = AudioTrackSnapshot(),
     val offload: OffloadProbeSnapshot = OffloadProbeSnapshot(),
-    val dsp: DspStatusSnapshot = DspStatusSnapshot()
+    val dsp: DspStatusSnapshot = DspStatusSnapshot(),
+    val rootStatus: RootAudioSnapshot = RootAudioSnapshot()
 )
 
 data class AudioOutputVerdict(
@@ -123,9 +124,26 @@ private const val BOOST_CLIP_MIN_RATIO = 0.002
 
 fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputVerdict {
     val route = snapshot.route
-    val bt = snapshot.btCodec
+    val root = snapshot.rootStatus
+    val publicBt = snapshot.btCodec
+    val bt = if (root.available && root.btCodec != null) {
+        when {
+            publicBt == null || publicBt.codec == null || publicBt.capabilityStatus == BtCodecCapabilityStatus.PRIVILEGED_DENIED ->
+                root.btCodec.copy(deviceName = route.deviceName ?: root.btCodec.deviceName)
+            publicBt.selectableCodecs.isEmpty() && root.btCodec.selectableCodecs.isNotEmpty() ->
+                publicBt.copy(selectableCodecs = root.btCodec.selectableCodecs)
+            else -> publicBt
+        }
+    } else {
+        publicBt
+    }
     val track = snapshot.track
     val offload = snapshot.offload
+    val effectiveRouteSupportsOffload = if (route.isBluetoothA2dp && root.available && root.policy.btOffloadEnabled != null) {
+        root.policy.btOffloadEnabled
+    } else {
+        offload.routeSupportsOffload
+    }
     val dsp = snapshot.dsp
 
     val routeSummary = buildString {
@@ -184,9 +202,9 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
         !offload.requested && !dsp.liteOffloadEnforced -> {
             offloadShort = "Offload Off"
             offloadTitle = "Off · Software PCM"
-            offloadDetail = if (offload.routeSupportsOffload == false && route.isBluetoothA2dp) {
+            offloadDetail = if (effectiveRouteSupportsOffload == false && route.isBluetoothA2dp) {
                 "BT A2DP uses PCM mixing on this phone, so offload won't engage here."
-            } else if (offload.routeSupportsOffload == true) {
+            } else if (effectiveRouteSupportsOffload == true) {
                 "This output supports compressed offload."
             } else {
                 "Decoded in Rhythm via ${if (track.isFloatPipeline) "32-bit float PCM" else "PCM"}."
@@ -207,7 +225,7 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
                 "Blocked by active playback settings."
             }
         }
-        offload.routeSupportsOffload == false -> {
+        effectiveRouteSupportsOffload == false -> {
             offloadShort = "PCM Only"
             offloadTitle = "On · Route uses PCM mixer"
             offloadDetail = "${route.typeLabel} uses PCM mixing on this phone instead of offload."
@@ -288,17 +306,68 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
     }
 
     val installedExternalNames = dsp.installedDspApps.map { it.label }.distinct()
-    val externalDspSummary = if (installedExternalNames.isEmpty()) {
+    val fallbackExternalDspSummary = if (installedExternalNames.isEmpty()) {
         "External DSP apps: None"
     } else {
         "External DSP apps: ${installedExternalNames.joinToString(", ")}"
     }
+    val externalDspSummary = if (root.available) {
+        val parts = buildList {
+            if (root.jamesDsp.installed) {
+                val jdspState = when (root.jamesDsp.enabled) {
+                    true -> {
+                        val extras = buildList {
+                            root.jamesDsp.postGainDb?.let { add("${formatSignedDb(it.toFloat())} dB") }
+                            root.jamesDsp.limiterThresholdDb?.let { add("lim ${formatDb(it.toFloat())} dB") }
+                        }
+                        if (extras.isNotEmpty()) "ON (${extras.joinToString(", ")})" else "ON"
+                    }
+                    false -> "OFF"
+                    null -> "Unknown"
+                }
+                add("JamesDSP: $jdspState")
+            }
+            if (root.dolbyEnabled != null) {
+                val dolbyState = if (root.dolbyEnabled) {
+                    "ON (${RootAudioDiagnostics.formatDolbyProfile(root.dolbyProfile)})"
+                } else {
+                    "OFF"
+                }
+                add("Dolby: $dolbyState")
+            }
+            if (root.soundAlive.k2hdEnabled == true) {
+                add("K2HD: ON")
+            }
+        }
+        if (parts.isNotEmpty()) parts.joinToString(" · ") else fallbackExternalDspSummary
+    } else {
+        fallbackExternalDspSummary
+    }
 
-    val visibilityNote = "Android hides live On/Off state of external DSP apps."
+    val visibilityNote = when {
+        root.available -> "Live root readback active"
+        root.attempted && !root.available -> "Root unavailable (${root.error ?: "denied"})"
+        else -> "Enable root reads for hidden BT codecs & live DSP state."
+    }
 
-    val hasStackedEq = dsp.platformEqualizerAttached && dsp.installedDspApps.any { it.packageName == "james.dsp" }
+    val hasStackedEq = dsp.platformEqualizerAttached &&
+        dsp.installedDspApps.any { it.packageName == "james.dsp" } &&
+        (!root.available || root.jamesDsp.enabled != false)
+    val dolbyAndJamesBothOn = root.available && root.dolbyEnabled == true && root.jamesDsp.enabled == true
+    val dolbyOnLoudTrack = root.available &&
+        root.dolbyEnabled == true &&
+        !dolbyAndJamesBothOn &&
+        (isLoudMasterOnly || isOverloadedInRhythm)
+    val jamesNoHeadroomLoud = root.available &&
+        root.jamesDsp.enabled == true &&
+        (root.jamesDsp.postGainDb ?: 0.0) >= 0.0 &&
+        (root.jamesDsp.limiterThresholdDb ?: 0.0) > -0.5 &&
+        isLoudMasterOnly
     val offloadBlocked = offload.requested && !offload.eligible && !dsp.usbBitPerfectActive
-    val offloadPcmOnBt = offload.requested && offload.routeSupportsOffload == false && route.isBluetoothA2dp
+    val offloadPcmOnBt = offload.requested && effectiveRouteSupportsOffload == false && route.isBluetoothA2dp
+    val confirmedExternalDspOff = root.available &&
+        root.dolbyEnabled == false &&
+        (!root.jamesDsp.installed || root.jamesDsp.enabled == false)
 
     val warnings = buildList {
         if (isOverloadedInRhythm) {
@@ -308,6 +377,17 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
         }
         if (hasStackedEq) {
             add("Rhythm EQ is active while JamesDSP is installed — turn Rhythm EQ off to avoid stacking.")
+        }
+        if (dolbyAndJamesBothOn) {
+            add("Dolby Atmos and JamesDSP are both ON — they may stack or fight each other.")
+        }
+        if (dolbyOnLoudTrack) {
+            add("Dolby Atmos (${RootAudioDiagnostics.formatDolbyProfile(root.dolbyProfile)}) is ON during a loud 0 dBFS track — turn it off if distortion occurs.")
+        }
+        if (jamesNoHeadroomLoud) {
+            val g = formatSignedDb((root.jamesDsp.postGainDb ?: 0.0).toFloat())
+            val lim = formatDb((root.jamesDsp.limiterThresholdDb ?: 0.0).toFloat())
+            add("JamesDSP is ON with no headroom (post-gain $g dB, limiter $lim dB) on a loud track.")
         }
         if (offloadBlocked) {
             val activeBlockers = offload.blockers.filterNot { it == "Toggle off" }
@@ -327,20 +407,23 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
         if (dsp.jamesInAppActive && dsp.jamesInAppOmittedStages.isNotEmpty()) {
             add("In-app JamesDSP skips: ${dsp.jamesInAppOmittedStages.joinToString(", ")}.")
         }
-        if (isLoudMasterOnly && installedExternalNames.isNotEmpty()) {
+        if (isLoudMasterOnly && installedExternalNames.isNotEmpty() && !confirmedExternalDspOff && !dolbyOnLoudTrack && !jamesNoHeadroomLoud && !dolbyAndJamesBothOn) {
             add("Loud track (0 dBFS) — if it sounds distorted, check external EQ/Dolby/SoundAlive.")
         }
     }
 
     val healthLevel = when {
         isOverloadedInRhythm -> AudioHealthLevel.WARNING
-        isSustainedBoostClipping || hasStackedEq || offloadBlocked || offloadPcmOnBt -> AudioHealthLevel.CAUTION
+        isSustainedBoostClipping || hasStackedEq || dolbyAndJamesBothOn || dolbyOnLoudTrack || jamesNoHeadroomLoud || offloadBlocked || offloadPcmOnBt -> AudioHealthLevel.CAUTION
         else -> AudioHealthLevel.GOOD
     }
     val healthLabel = when {
         isOverloadedInRhythm -> "Overloaded"
         isSustainedBoostClipping -> "Check boost"
+        dolbyAndJamesBothOn -> "DSP conflict"
         hasStackedEq -> "Stacked EQ"
+        dolbyOnLoudTrack -> "Dolby + loud track"
+        jamesNoHeadroomLoud -> "No headroom"
         offloadBlocked -> "Offload blocked"
         offloadPcmOnBt -> "PCM only"
         else -> "OK"
@@ -371,7 +454,10 @@ fun evaluateAudioOutputStatus(snapshot: AudioOutputStatusSnapshot): AudioOutputV
     val actionHint = when {
         isOverloadedInRhythm -> "Lower EQ or preamp to stop digital overload."
         isSustainedBoostClipping -> "Lower Rhythm EQ/boost on this loud track."
+        dolbyAndJamesBothOn -> "Turn off either Dolby Atmos or JamesDSP."
         hasStackedEq -> "Turn Rhythm EQ off while JamesDSP is installed."
+        dolbyOnLoudTrack -> "Dolby Atmos is ON during a loud track — toggle off if harsh."
+        jamesNoHeadroomLoud -> "Lower JamesDSP post-gain or limiter threshold on loud tracks."
         offloadBlocked -> warnings.firstOrNull()
         offloadPcmOnBt -> "Offload only works on Speaker/USB on this phone."
         else -> null
@@ -421,6 +507,8 @@ object AudioOutputStatusHub {
         refreshHandler = handler
     }
 
+    fun hasRefreshHandler(): Boolean = refreshHandler != null
+
     fun requestRefresh() {
         refreshHandler?.invoke()
     }
@@ -447,5 +535,9 @@ object AudioOutputStatusHub {
 
     fun updateDsp(transform: (DspStatusSnapshot) -> DspStatusSnapshot) {
         _snapshot.update { it.copy(dsp = transform(it.dsp).copy(lastUpdatedMs = System.currentTimeMillis())) }
+    }
+
+    fun updateRootStatus(rootStatus: RootAudioSnapshot) {
+        _snapshot.update { it.copy(rootStatus = rootStatus) }
     }
 }

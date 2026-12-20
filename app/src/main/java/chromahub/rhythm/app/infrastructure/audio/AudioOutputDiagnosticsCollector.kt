@@ -29,6 +29,7 @@ object AudioOutputDiagnosticsCollector {
 
     private val KNOWN_DSP_APPS = listOf(
         KnownDspApp("james.dsp", "JamesDSP"),
+        KnownDspApp("dev.gustar.jamescontrol", "JamesControl"),
         KnownDspApp("com.sec.android.app.soundalive", "Samsung SoundAlive / Dolby"),
         KnownDspApp("com.dolby.daxappui", "Dolby Atmos"),
         KnownDspApp("com.samsung.android.soundassistant", "Samsung SoundAssistant")

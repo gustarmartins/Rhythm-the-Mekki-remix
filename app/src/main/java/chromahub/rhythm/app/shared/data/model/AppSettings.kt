@@ -167,6 +167,7 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_AUDIO_ROUTING_MODE = "audio_routing_mode" // "default", "app", "system"
         private const val KEY_RESUME_ON_DEVICE_RECONNECT = "resume_on_device_reconnect"
         private const val KEY_AUDIO_OFFLOAD_ENABLED = "audio_offload_enabled"
+        private const val KEY_ROOT_AUDIO_ECOSYSTEM_ENABLED = "root_audio_ecosystem_enabled"
 
         // Battery Saver Settings
         private const val KEY_BATTERY_SAVER_ENABLED = "battery_saver_enabled"
@@ -765,6 +766,9 @@ class AppSettings private constructor(context: Context) {
     // Playback Settings
     private val _audioOffloadEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUDIO_OFFLOAD_ENABLED, false))
     val audioOffloadEnabled: StateFlow<Boolean> = _audioOffloadEnabled.asStateFlow()
+
+    private val _rootAudioEcosystemEnabled = MutableStateFlow(prefs.getBoolean(KEY_ROOT_AUDIO_ECOSYSTEM_ENABLED, false))
+    val rootAudioEcosystemEnabled: StateFlow<Boolean> = _rootAudioEcosystemEnabled.asStateFlow()
 
     private val _preloadLimit = MutableStateFlow(prefs.getInt(KEY_PRELOAD_LIMIT, 3))
     val preloadLimit: StateFlow<Int> = _preloadLimit.asStateFlow()
@@ -2619,6 +2623,11 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         prefs.edit { putBoolean(KEY_AUDIO_OFFLOAD_ENABLED, enable) }
         _audioOffloadEnabled.value = enable
         updateDerivedSettings()
+    }
+
+    fun setRootAudioEcosystemEnabled(enable: Boolean) {
+        prefs.edit { putBoolean(KEY_ROOT_AUDIO_ECOSYSTEM_ENABLED, enable) }
+        _rootAudioEcosystemEnabled.value = enable
     }
 
     // Battery Saver Methods
@@ -6006,6 +6015,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _replayGainPreamp.value = prefs.getFloat(KEY_REPLAY_GAIN_PREAMP, 0f)
         _replayGainPreampUntagged.value = prefs.getFloat(KEY_REPLAY_GAIN_PREAMP_UNTAGGED, 0f)
         _audioOffloadEnabled.value = prefs.getBoolean(KEY_AUDIO_OFFLOAD_ENABLED, false)
+        _rootAudioEcosystemEnabled.value = prefs.getBoolean(KEY_ROOT_AUDIO_ECOSYSTEM_ENABLED, false)
         _systemSpatialAudio.value = prefs.getBoolean(KEY_SYSTEM_SPATIAL_AUDIO, true)
         _skipSilenceEnabled.value = prefs.getBoolean(KEY_SKIP_SILENCE, false)
         _batterySaverAutoEnabled.value = prefs.getBoolean("battery_saver_auto_enabled", true)
