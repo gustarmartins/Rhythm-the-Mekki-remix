@@ -118,4 +118,90 @@ class RhythmLyricsParserTest {
         assertEquals("運命忘れて", parsed[1].text)
         assertEquals("u n me i wa su re te", parsed[1].romanization)
     }
+
+    @Test
+    fun duplicateSelfClosedWordTags_preserveAllWordsAndReadableSpacing() {
+        val lrc = """
+            [ti:expectations]
+            [ar:Olivia Rodrigo, Chappell Roan]
+            [by:Mornye via Paxsenix API (source: Apple Music)]
+            [bg:<02:04.360>he <02:04.588>will <02:04.813>be <02:05.053>evolved<02:06.835>]
+
+            [00:30.12]<00:30.12>i<00:30.12><00:30.55>met<00:30.55><00:31.00>him<00:31.00><00:31.48>at<00:31.48><00:31.90>a<00:31.90><00:32.16>par<00:32.16><00:32.63>ty<00:32.63>
+            [01:20.16]<01:20.16>gave<01:20.16><01:20.81>my<01:20.81><01:21.10>heart<01:21.10><01:21.72>with<01:21.72><01:21.100>zero<01:21.100><01:22.37>stipu<01:22.37><01:22.90>lations<01:22.90>
+            [03:33.74]<03:33.74>these<03:33.74><03:34.13>days<03:34.13><03:34.56>i've<03:34.56><03:35.03>got<03:35.03><03:35.47>ex<03:35.47><03:35.91>pec<03:35.91><03:36.37>ta<03:36.37><03:36.83>tion<03:36.83><03:37.61>s<03:37.61>
+        """.trimIndent()
+
+        for (trim in listOf(false, true)) {
+            for (autoWordSync in listOf(false, true)) {
+                val semantic = LrcUtils.parseLyrics(
+                    lyrics = lrc,
+                    audioMimeType = null,
+                    parserOptions = LrcUtils.LrcParserOptions(
+                        trim = trim,
+                        multiLine = true,
+                        errorText = null,
+                        autoWordSync = autoWordSync
+                    ),
+                    format = LrcUtils.LyricFormat.LRC
+                ) as SemanticLyrics.SyncedLyrics
+
+                assertEquals(4, semantic.text.size)
+                assertEquals("i met him at a par ty", semantic.text[0].text)
+                assertEquals(7, semantic.text[0].words?.size)
+                assertEquals("gave my heart with zero stipu lations", semantic.text[1].text)
+                assertEquals(7, semantic.text[1].words?.size)
+                assertEquals("he will be evolved", semantic.text[2].text)
+                assertEquals("these days i've got ex pec ta tion s", semantic.text[3].text)
+                assertEquals(9, semantic.text[3].words?.size)
+            }
+        }
+
+        val enhanced = LyricsParser.parseEnhancedLRC(lrc)
+        assertEquals(4, enhanced.size)
+        assertEquals(listOf("i", "met", "him", "at", "a", "par", "ty"), enhanced[0].words.map { it.text })
+        assertEquals(listOf("gave", "my", "heart", "with", "zero", "stipu", "lations"), enhanced[1].words.map { it.text })
+        assertEquals(listOf("these", "days", "i've", "got", "ex", "pec", "ta", "tion", "s"), enhanced[3].words.map { it.text })
+    }
+
+    @Test
+    fun duplicateSelfClosedWordTags_keepHyphensAndCjkContiguous() {
+        val lrc = """
+            [00:09.92]<00:09.92>We're<00:09.92><00:10.43>c-<00:10.43><00:10.68>coming<00:10.68><00:11.25>out<00:11.25>
+            [00:15.00]<00:15.00>私<00:15.00><00:15.50>は<00:15.50><00:16.00>行く<00:16.00>
+        """.trimIndent()
+
+        val parsed = LyricsParser.parseEnhancedLRC(lrc)
+        assertEquals(2, parsed.size)
+        assertEquals("We're c-coming out", parsed[0].words.joinToString("") { w ->
+            if (w.isPart) w.text else " ${w.text}"
+        }.trim())
+        assertEquals("私は行く", parsed[1].words.joinToString("") { w ->
+            if (w.isPart) w.text else " ${w.text}"
+        }.trim())
+    }
+
+    @Test
+    fun standardEnhancedLrc_keepsOriginalSyllableJoining() {
+        val lrc = "[00:30.115]v1: <00:30.115>i <00:30.552>met <00:31.004>him <00:31.484>at <00:31.904>a <00:32.158>par<00:32.634>ty<00:33.376>"
+        val parsed = LyricsParser.parseEnhancedLRC(lrc)
+        assertEquals(1, parsed.size)
+        val joined = parsed[0].words.joinToString("") { w ->
+            if (w.isPart) w.text else " ${w.text}"
+        }.trim()
+        assertEquals("i met him at a party", joined)
+        assertEquals(7, parsed[0].words.size)
+    }
+
+    @Test
+    fun duplicateSelfClosedWordTags_withMixedSpacesStillRetainEveryWord() {
+        val lrc = "[00:10.00]<00:10.00>hello <00:10.00><00:10.50>world<00:10.50><00:11.00>now<00:11.00>"
+        val semantic = parseLrc(lrc, trimEnabled = true, multiLineEnabled = true) as SemanticLyrics.SyncedLyrics
+        assertEquals(1, semantic.text.size)
+        assertEquals(3, semantic.text[0].words?.size)
+        assertEquals(
+            listOf("hello", "world", "now"),
+            semantic.text[0].words!!.map { semantic.text[0].text.substring(it.charRange).trim() }
+        )
+    }
 }

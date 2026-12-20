@@ -496,8 +496,65 @@ sealed class SemanticLyrics : Parcelable {
     }
 }
 
+private val duplicateWordTagPairRegex = Regex(
+    "<(\\d+[.:]\\d+(?:[.:]\\d+)?)>([^<>\\r\\n]+)<\\1>"
+)
+
+private fun isCjkIdeographOrKana(ch: Char): Boolean {
+    return when (Character.UnicodeScript.of(ch.code)) {
+        Character.UnicodeScript.HAN,
+        Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA,
+        Character.UnicodeScript.BOPOMOFO -> true
+        else -> false
+    }
+}
+
+/**
+ * Normalizes Enhanced LRC lines produced by exporters (e.g. Mornye) that wrap every
+ * token in identical opening/closing word tags with no spaces between words:
+ * `[00:30.12]<00:30.12>i<00:30.12><00:30.55>met<00:30.55>...`
+ */
+private fun normalizeDuplicateSelfClosedWordTags(lyricText: String): String {
+    if (!lyricText.contains('<') || !lyricText.contains('>')) return lyricText
+    return lyricText.lineSequence().joinToString("\n") { rawLine ->
+        val lineEnding = if (rawLine.endsWith("\r")) "\r" else ""
+        val line = if (lineEnding.isNotEmpty()) rawLine.dropLast(1) else rawLine
+        val matches = duplicateWordTagPairRegex.findAll(line).toList()
+        if (matches.size < 2) return@joinToString rawLine
+
+        val prefix = line.substring(0, matches.first().range.first)
+        val suffix = line.substring(matches.last().range.last + 1)
+        // Only normalize lines whose timed word span contains pure consecutive `<t>tok<t>` pairs
+        // with no spaces anywhere inside or between tokens.
+        val bodyBetween = matches.zipWithNext().all { (a, b) -> b.range.first == a.range.last + 1 }
+        if (!bodyBetween || suffix.isNotBlank() || prefix.contains('<') || prefix.contains('>')) {
+            return@joinToString rawLine
+        }
+        val tokens = matches.map { it.groupValues[1] to it.groupValues[2] }
+        if (tokens.any { (_, text) -> text.any(Char::isWhitespace) }) {
+            return@joinToString rawLine
+        }
+
+        buildString {
+            append(prefix)
+            tokens.forEachIndexed { idx, (ts, text) ->
+                append('<').append(ts).append('>').append(text)
+                if (idx < tokens.lastIndex) {
+                    val nextText = tokens[idx + 1].second
+                    val omitSpace = text.endsWith('-') ||
+                        (isCjkIdeographOrKana(text.last()) && isCjkIdeographOrKana(nextText.first()))
+                    if (!omitSpace) append(' ')
+                }
+            }
+            append(lineEnding)
+        }
+    }
+}
+
 fun parseLrc(lyricText: String, trimEnabled: Boolean, multiLineEnabled: Boolean): SemanticLyrics? {
-    val lyricSyntax = SyntacticLrc.parseLrc(lyricText, multiLineEnabled)
+    val normalizedInput = normalizeDuplicateSelfClosedWordTags(lyricText)
+    val lyricSyntax = SyntacticLrc.parseLrc(normalizedInput, multiLineEnabled)
         ?: return null
     if (lyricSyntax.find { it is SyntacticLrc.SyncPoint || it is SyntacticLrc.WordSyncPoint } == null) {
         val out = mutableListOf<Pair<String?, SpeakerEntity?>>()
@@ -637,18 +694,19 @@ fun parseLrc(lyricText: String, trimEnabled: Boolean, multiLineEnabled: Boolean)
                         val endIndex = idx - endWhitespaceLength
                         if (startIndex == endIndex)
                             continue
-                        val endInclusive = if (i + 1 < currentLine.size) {
-                            currentLine[i + 1].first - 1uL
-                        } else if (lastWordSyncPoint != null &&
-                            lastWordSyncPoint > current.first
-                        ) {
-                            lastWordSyncPoint - 1uL
-                        } else if (pendingLineEndSyncPoint != null &&
-                            pendingLineEndSyncPoint > current.first
-                        ) {
-                            pendingLineEndSyncPoint - 1uL
-                        } else null
-                        if (endInclusive == null || endInclusive > current.first)
+                        val nextLaterTimestamp = currentLine
+                            .subList(i + 1, currentLine.size)
+                            .firstOrNull { it.first > current.first }
+                            ?.first
+                        val endInclusive = when {
+                            nextLaterTimestamp != null -> nextLaterTimestamp - 1uL
+                            lastWordSyncPoint != null && lastWordSyncPoint > current.first ->
+                                lastWordSyncPoint - 1uL
+                            pendingLineEndSyncPoint != null && pendingLineEndSyncPoint > current.first ->
+                                pendingLineEndSyncPoint - 1uL
+                            else -> null
+                        }
+                        if (endInclusive == null || endInclusive >= current.first)
                             wout.add(
                                 SemanticLyrics.Word(
                                     current.first, endInclusive,
