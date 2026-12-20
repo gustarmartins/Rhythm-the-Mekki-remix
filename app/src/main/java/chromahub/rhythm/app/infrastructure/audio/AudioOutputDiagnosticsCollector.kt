@@ -73,7 +73,7 @@ object AudioOutputDiagnosticsCollector {
         }
 
         val sampleRates = activeDevice?.sampleRates?.toList()?.sorted() ?: emptyList()
-        val encodings = activeDevice?.encodings?.mapNotNull { formatAudioEncoding(it) }?.distinct() ?: emptyList()
+        val encodings = activeDevice?.encodings?.toList()?.mapNotNull { formatAudioEncoding(it) }?.distinct() ?: emptyList()
 
         return AudioOutputRouteSnapshot(
             typeLabel = typeLabel,
