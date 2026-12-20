@@ -259,6 +259,28 @@ object MediaUtils {
 
     private fun l2KeyForFile(cacheKey: String): String = sha256Hex("rhythm_art_l2_v2|$cacheKey")
 
+    internal fun clearArtworkDiskCacheForFile(baseCacheDir: File, filePath: String?): Boolean {
+        if (filePath.isNullOrBlank()) return false
+        val cacheKey = rawArtworkCacheKey(filePath) ?: return false
+        return deleteArtworkFromDiskCache(baseCacheDir, l2KeyForFile(cacheKey))
+    }
+
+    internal fun deleteArtworkFromDiskCache(baseCacheDir: File, l2Key: String): Boolean {
+        return try {
+            if (!artL2FileNameRegex.matches(l2Key)) return false
+            val file = File(artworkL2Dir(baseCacheDir), l2Key)
+            file.isFile && file.delete()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun writeArtworkToDiskCacheForTesting(baseCacheDir: File, l2Key: String, bytes: ByteArray) {
+        writeArtworkToDiskCache(baseCacheDir, l2Key, bytes)
+    }
+
+    internal fun l2KeyForTesting(cacheKey: String): String = l2KeyForFile(cacheKey)
+
     private fun readArtworkFromDiskCache(baseCacheDir: File, l2Key: String): ByteArray? {
         return try {
             if (!artL2FileNameRegex.matches(l2Key)) return null
@@ -3332,9 +3354,10 @@ object MediaUtils {
      * SPDX-FileCopyrightText: 2025-2026 Anjishnu Nandi <https://github.com/cromaguy>
      * SPDX-License-Identifier: GPL-3.0-or-later
      */
-    fun deleteCachedEmbeddedArtwork(cacheDir: File, songUri: Uri) {
+    fun deleteCachedEmbeddedArtwork(cacheDir: File, songUri: Uri, filePath: String? = null) {
         try {
             clearRawArtworkCache()
+            clearArtworkDiskCacheForFile(cacheDir, filePath)
             val songKey = buildArtworkCacheKey(songUri)
             val legacyHash = songUri.hashCode()
             val primaryPrefix = "embedded_art_lossless_$songKey"

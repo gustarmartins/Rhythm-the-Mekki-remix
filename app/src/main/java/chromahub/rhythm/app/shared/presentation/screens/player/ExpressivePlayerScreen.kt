@@ -8,6 +8,7 @@ package chromahub.rhythm.app.shared.presentation.screens.player
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
 import androidx.core.view.WindowCompat
@@ -48,6 +49,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -872,6 +874,17 @@ fun ExpressivePlayerScreen(
             Toast.makeText(context, R.string.media_management_access_not_granted, Toast.LENGTH_SHORT).show()
         }
     }
+    var pendingPickedCoverSong by remember { mutableStateOf<Song?>(null) }
+    val pickCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { pickedUri ->
+        val targetSong = pendingPickedCoverSong
+        pendingPickedCoverSong = null
+        if (pickedUri != null && targetSong != null) {
+            targetSong.artworkUri?.let(artworkValidationCache::remove)
+            embedFetchedArtwork(targetSong, pickedUri.toString())
+        }
+    }
     val manageMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -1295,16 +1308,46 @@ fun ExpressivePlayerScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = RhythmIcons.MusicNote,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(if (isSmall) 96.dp else 144.dp),
-                                            tint = when {
-                                                showDarkBg -> Color.White.copy(alpha = 0.85f)
-                                                useAccentBackground -> accentFg
-                                                else -> monoFg
+                                        val emptyTint = when {
+                                            showDarkBg -> Color.White.copy(alpha = 0.85f)
+                                            useAccentBackground -> accentFg
+                                            else -> monoFg
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = RhythmIcons.MusicNote,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(if (isSmall) 80.dp else 120.dp),
+                                                tint = emptyTint
+                                            )
+                                            val currentSongForPicker = debouncedSong.value
+                                            if (!isStreamingMode && musicViewModel != null && artworkValidation == false && currentSongForPicker != null) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
+                                                        pendingPickedCoverSong = currentSongForPicker
+                                                        pickCoverLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = emptyTint.copy(alpha = 0.16f),
+                                                        contentColor = emptyTint
+                                                    )
+                                                ) {
+                                                    Icon(
+                                                        imageVector = RhythmIcons.Image,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(text = stringResource(R.string.player_choose_cover))
+                                                }
                                             }
-                                        )
+                                        }
                                     }
                                 }
                             }

@@ -7,10 +7,15 @@ package chromahub.rhythm.app.util
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class MediaUtilsArtCacheTest {
+    @get:Rule val temp = TemporaryFolder()
 
     @Before
     @After
@@ -79,5 +84,23 @@ class MediaUtilsArtCacheTest {
         MediaUtils.clearRawArtworkCache()
         assertEquals(0, MediaUtils.getRawArtworkCacheSizeForTesting())
         assertEquals(0L, MediaUtils.getRawArtworkCacheBytesForTesting())
+    }
+
+    @Test
+    fun testDeleteArtworkFromDiskCacheRemovesOnlyTargetKey() {
+        val cacheDir = temp.newFolder("cache")
+        val targetKey = MediaUtils.l2KeyForTesting("song_a.mp3|100|1000")
+        val keepKey = MediaUtils.l2KeyForTesting("song_b.mp3|200|2000")
+        MediaUtils.writeArtworkToDiskCacheForTesting(cacheDir, targetKey, ByteArray(64) { 1 })
+        MediaUtils.writeArtworkToDiskCacheForTesting(cacheDir, keepKey, ByteArray(64) { 2 })
+
+        val l2Dir = java.io.File(cacheDir, "rhythm_art_l2")
+        assertTrue(java.io.File(l2Dir, targetKey).isFile)
+        assertTrue(java.io.File(l2Dir, keepKey).isFile)
+
+        assertTrue(MediaUtils.deleteArtworkFromDiskCache(cacheDir, targetKey))
+        assertFalse(java.io.File(l2Dir, targetKey).exists())
+        assertTrue(java.io.File(l2Dir, keepKey).isFile)
+        assertFalse(MediaUtils.deleteArtworkFromDiskCache(cacheDir, "../escape"))
     }
 }

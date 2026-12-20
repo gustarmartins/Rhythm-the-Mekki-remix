@@ -157,6 +157,10 @@ class LibraryMetadataManager(
                     pausePlaybackForWrite?.invoke(song.id)
                 }
 
+                if (removeArtwork || tempArtworkUri != null) {
+                    MediaUtils.clearArtworkDiskCacheForFile(appContext.cacheDir, editTarget.path)
+                }
+
                 val success = withContext(Dispatchers.IO) {
                     MediaUtils.updateSongMetadata(
                         context = appContext,
@@ -179,14 +183,14 @@ class LibraryMetadataManager(
                     removeArtwork -> {
                         clearCachedArtwork(appContext, song.id)
                         persistArtworkOverrideRemoved(appContext, song.id)
-                        MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri)
+                        MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri, editTarget.path)
                         null
                     }
                     tempArtworkUri != null -> {
                         try {
                             val cachedUri = saveArtworkToCache(appContext, song, tempArtworkUri) ?: tempArtworkUri
                             persistArtworkOverrideUri(appContext, song.id, cachedUri)
-                            MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri)
+                            MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri, editTarget.path)
                             cachedUri
                         } catch (e: Exception) {
                             Log.w(TAG, "Failed to cache updated artwork for ${song.title}", e)
@@ -392,7 +396,7 @@ class LibraryMetadataManager(
                         pendingRequest.removeArtwork -> {
                             clearCachedArtwork(appContext, pendingRequest.song.id)
                             persistArtworkOverrideRemoved(appContext, pendingRequest.song.id)
-                            MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, pendingRequest.song.uri)
+                            MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, pendingRequest.song.uri, pendingRequest.song.path)
                             null
                         }
                         !pendingRequest.artworkUriString.isNullOrBlank() -> {
@@ -404,7 +408,7 @@ class LibraryMetadataManager(
                                     pendingArtworkUri
                                 ) ?: pendingArtworkUri
                                 persistArtworkOverrideUri(appContext, pendingRequest.song.id, cachedUri)
-                                MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, pendingRequest.song.uri)
+                                MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, pendingRequest.song.uri, pendingRequest.song.path)
                                 cachedUri
                             } catch (_: Exception) {
                                 pendingArtworkUri
@@ -732,6 +736,10 @@ class LibraryMetadataManager(
                     val artworkUri = pendingRequest.artworkUriString?.toUri()
                     val removeArtwork = pendingRequest.removeArtwork
 
+                    if (removeArtwork || artworkUri != null) {
+                        MediaUtils.clearArtworkDiskCacheForFile(appContext.cacheDir, song.path)
+                    }
+
                     val success = withContext(Dispatchers.IO) {
                         MediaUtils.updateSongMetadata(
                             context = appContext,
@@ -753,14 +761,14 @@ class LibraryMetadataManager(
                             removeArtwork -> {
                                 clearCachedArtwork(appContext, song.id)
                                 persistArtworkOverrideRemoved(appContext, song.id)
-                                MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri)
+                                MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri, song.path)
                                 null
                             }
                             artworkUri != null -> {
                                 try {
                                     val cachedUri = saveArtworkToCache(appContext, song, artworkUri) ?: artworkUri
                                     persistArtworkOverrideUri(appContext, song.id, cachedUri)
-                                    MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri)
+                                    MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri, song.path)
                                     cachedUri
                                 } catch (_: Exception) {
                                     artworkUri
@@ -850,7 +858,9 @@ class LibraryMetadataManager(
                     input.copyTo(output)
                 }
                 Log.d(TAG, "Artwork saved to persistent storage: ${artworkFile.absolutePath}")
-                artworkFile.toUri()
+                artworkFile.toUri().buildUpon()
+                    .appendQueryParameter("t", System.currentTimeMillis().toString())
+                    .build()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save artwork to cache", e)
@@ -873,7 +883,7 @@ class LibraryMetadataManager(
                 val cachedUri = saveArtworkToCache(appContext, song, artworkUri)
                 if (cachedUri != null) {
                     persistArtworkOverrideUri(appContext, song.id, cachedUri)
-                    MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri)
+                    MediaUtils.deleteCachedEmbeddedArtwork(appContext.cacheDir, song.uri, song.path)
                     val updatedSong = song.copy(artworkUri = cachedUri)
                     updateCurrentSongMetadata(updatedSong)
                     withContext(Dispatchers.Main) {

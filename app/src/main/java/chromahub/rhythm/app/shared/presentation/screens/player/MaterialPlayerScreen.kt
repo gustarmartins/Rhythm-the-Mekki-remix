@@ -15,6 +15,7 @@ import android.net.Uri
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
@@ -691,6 +692,17 @@ fun MaterialPlayerScreen(
             pendingAutoFetchSong = null
         } else {
             Toast.makeText(context, R.string.media_management_access_not_granted, Toast.LENGTH_SHORT).show()
+        }
+    }
+    var pendingPickedCoverSong by remember { mutableStateOf<Song?>(null) }
+    val pickCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { pickedUri ->
+        val targetSong = pendingPickedCoverSong
+        pendingPickedCoverSong = null
+        if (pickedUri != null && targetSong != null) {
+            targetSong.artworkUri?.let(artworkValidationCache::remove)
+            embedFetchedArtwork(targetSong, pickedUri.toString())
         }
     }
     val manageMediaLauncher = rememberLauncherForActivityResult(
@@ -1956,6 +1968,28 @@ fun MaterialPlayerScreen(
                                                         )
                                                 )
                                             }
+                                            if (!isStreamingMode && artworkValidation == false) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
+                                                        pendingPickedCoverSong = song
+                                                        pickCoverLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(bottom = 28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = RhythmIcons.Image,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(text = stringResource(R.string.player_choose_cover))
+                                                }
+                                            }
                                         }
                                     } else {
                                         // Fallback to Rhythm logo if artwork is null
@@ -2000,6 +2034,29 @@ fun MaterialPlayerScreen(
                                                             )
                                                         )
                                                 )
+                                            }
+
+                                            if (!isStreamingMode) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
+                                                        pendingPickedCoverSong = song
+                                                        pickCoverLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(bottom = 28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = RhythmIcons.Image,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(text = stringResource(R.string.player_choose_cover))
+                                                }
                                             }
                                         }
                                     }

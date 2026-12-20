@@ -13,8 +13,11 @@ internal object ArtworkSourcePolicy {
     private val coverNames = listOf("cover", "folder", "front", "albumart")
     private val extensions = setOf("jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff")
 
+    fun isSharedFolder(folder: File): Boolean =
+        folder.name.lowercase(Locale.ROOT) in sharedFolders
+
     fun findFolderCover(folder: File): File? {
-        if (folder.name.lowercase(Locale.ROOT) in sharedFolders) return null
+        if (isSharedFolder(folder)) return null
         return folder.listFiles().orEmpty().filter { file ->
             file.isFile && file.extension.lowercase(Locale.ROOT) in extensions &&
                 file.nameWithoutExtension.lowercase(Locale.ROOT) in coverNames

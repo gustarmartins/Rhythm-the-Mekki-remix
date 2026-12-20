@@ -30,6 +30,13 @@ class ArtworkSourcePolicyTest {
         val folder = temp.newFolder("Music")
         folder.resolve("cover.jpg").writeText("image")
         assertNull(ArtworkSourcePolicy.findFolderCover(folder))
+        listOf("Download", "downloads", "Pictures", "DCIM", "Camera", "Screenshots", "0").forEach { name ->
+            val shared = temp.newFolder(name)
+            assertTrue("Expected shared folder for $name", ArtworkSourcePolicy.isSharedFolder(shared))
+            shared.resolve("artist.jpg").writeText("image")
+            assertNull(ArtworkSourcePolicy.findFolderCover(shared))
+        }
+        assertFalse(ArtworkSourcePolicy.isSharedFolder(temp.newFolder("Prism (Deluxe)")))
     }
     @Test fun metadataEditsInvalidateAutomaticCoverIdentity() {
         assertNotEquals(ArtworkSourcePolicy.identity("Track", "Artist", "Studio"),

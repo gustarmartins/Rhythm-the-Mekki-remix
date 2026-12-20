@@ -6407,9 +6407,13 @@ class MusicRepository(context: Context) {
             val songFile = File(songPath)
             val albumDir = songFile.parentFile ?: return@forEach
 
-            candidateDirs.add(albumDir)
-            albumDir.parentFile?.let { candidateDirs.add(it) }
-            albumDir.parentFile?.parentFile?.let { candidateDirs.add(it) }
+            if (!chromahub.rhythm.app.util.ArtworkSourcePolicy.isSharedFolder(albumDir)) {
+                candidateDirs.add(albumDir)
+            }
+            albumDir.parentFile?.takeUnless(chromahub.rhythm.app.util.ArtworkSourcePolicy::isSharedFolder)
+                ?.let { candidateDirs.add(it) }
+            albumDir.parentFile?.parentFile?.takeUnless(chromahub.rhythm.app.util.ArtworkSourcePolicy::isSharedFolder)
+                ?.let { candidateDirs.add(it) }
         }
 
         if (candidateDirs.isEmpty()) return null
