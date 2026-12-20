@@ -78,19 +78,35 @@ data class BtCodecInfo(
             else -> "Mode $codecSpecific1"
         }
 
-        fun normalizeCodecName(raw: String): String = when (raw.trim()) {
-            "LHDCV2" -> "LHDC V2"
-            "LHDCV3" -> "LHDC V3"
-            "LHDCV5" -> "LHDC V5"
-            else -> raw.trim()
+        fun normalizeCodecName(raw: String): String {
+            val trimmed = raw.trim()
+            return when (trimmed.uppercase(java.util.Locale.ROOT)) {
+                "SBC" -> "SBC"
+                "AAC" -> "AAC"
+                "LDAC" -> "LDAC"
+                "LC3" -> "LC3"
+                "OPUS" -> "OPUS"
+                "SSC" -> "SSC"
+                "APTX" -> "aptX"
+                "APTX HD", "APTX_HD", "APTXHD" -> "aptX HD"
+                "APTX ADAPTIVE", "APTX_ADAPTIVE", "APTXADAPTIVE" -> "aptX Adaptive"
+                "LHDCV2", "LHDC V2" -> "LHDC V2"
+                "LHDCV3", "LHDC V3" -> "LHDC V3"
+                "LHDCV5", "LHDC V5" -> "LHDC V5"
+                else -> trimmed
+            }
         }
 
         fun distinctOrderedCodecNames(names: Iterable<String>): List<String> {
             val priority = listOf("LDAC", "LHDC V5", "LHDC V3", "LHDC V2", "aptX Adaptive", "aptX HD", "aptX", "SSC", "OPUS", "LC3", "AAC", "SBC")
             return names
                 .map { normalizeCodecName(it) }
-                .filter { it.isNotEmpty() && it != "INVALID CODEC" && !it.startsWith("UNKNOWN CODEC") }
-                .distinct()
+                .filter {
+                    it.isNotEmpty() &&
+                        !it.equals("INVALID CODEC", ignoreCase = true) &&
+                        !it.uppercase(java.util.Locale.ROOT).startsWith("UNKNOWN CODEC")
+                }
+                .distinctBy { it.lowercase(java.util.Locale.ROOT) }
                 .sortedWith(compareBy<String> { name ->
                     val idx = priority.indexOfFirst { it.equals(name, ignoreCase = true) }
                     if (idx >= 0) idx else priority.size

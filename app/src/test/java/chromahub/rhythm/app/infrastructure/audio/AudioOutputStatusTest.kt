@@ -221,7 +221,7 @@ class AudioOutputStatusTest {
         assertEquals(
             listOf("LDAC", "LHDC V5", "aptX HD", "AAC", "SBC"),
             BtCodecInfo.distinctOrderedCodecNames(
-                listOf("sbc", "AAC", "LHDCV5", "INVALID CODEC", "UNKNOWN CODEC(99)", "LDAC", "AAC", "aptX HD")
+                listOf("sbc", "aac", "AAC", "lhdcv5", "LHDCV5", "INVALID CODEC", "UNKNOWN CODEC(99)", "ldac", "LDAC", "aptx hd", "aptX HD")
             )
         )
         assertEquals("990kbps", BtCodecInfo.formatLdacQuality(1000L, 48000))
