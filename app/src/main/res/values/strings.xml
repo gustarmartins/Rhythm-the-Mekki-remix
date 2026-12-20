@@ -2474,6 +2474,15 @@
     <string name="replay_gain_preamp_untagged_desc">Preamp gain for tracks without ReplayGain tags.</string>
     <string name="replay_gain_configuration">Configuration</string>
 <string name="settingsscreen_audio_offload_desc">Hardware-accelerated decoding to save battery power.</string>
+    <string name="audio_status_refresh">Refresh audio status</string>
+    <string name="audio_status_expand">Show audio path details</string>
+    <string name="audio_status_collapse">Hide audio path details</string>
+    <string name="audio_status_tap_details">Tap for full signal path, codec capabilities &amp; DSP notes</string>
+    <string name="audio_status_track_prefix">Source</string>
+    <string name="audio_status_output_prefix">Output</string>
+    <string name="audio_status_probe_prefix">Route probe</string>
+    <string name="audio_status_open_app">Open %1$s</string>
+    <string name="audio_status_open_failed">Unable to open DSP app</string>
     <string name="settings_audio_routing_mode">Audio Output Routing</string>
     <string name="settings_audio_routing_mode_desc">Configure stream routing and bit-perfect DAC output</string>
     <string name="audio_routing_default">Standard (System Default)</string>

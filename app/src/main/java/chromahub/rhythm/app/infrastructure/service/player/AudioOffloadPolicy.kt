@@ -17,8 +17,10 @@ internal fun isAudioOffloadEligible(
     virtualizerEnabled: Boolean,
     monoAudioEnabled: Boolean,
     playbackRateModified: Boolean,
-    skipSilenceEnabled: Boolean
+    skipSilenceEnabled: Boolean,
+    usbBitPerfectActive: Boolean = false
 ): Boolean = audioOffloadActive &&
+    !usbBitPerfectActive &&
     !hasActiveJamesPreset &&
     !crossfadeEnabled &&
     !equalizerEnabled &&
@@ -28,6 +30,32 @@ internal fun isAudioOffloadEligible(
     !monoAudioEnabled &&
     !playbackRateModified &&
     !skipSilenceEnabled
+
+internal fun audioOffloadBlockers(
+    audioOffloadActive: Boolean,
+    hasActiveJamesPreset: Boolean,
+    crossfadeEnabled: Boolean,
+    equalizerEnabled: Boolean,
+    replayGainEnabled: Boolean,
+    bassBoostEnabled: Boolean,
+    virtualizerEnabled: Boolean,
+    monoAudioEnabled: Boolean,
+    playbackRateModified: Boolean,
+    skipSilenceEnabled: Boolean,
+    usbBitPerfectActive: Boolean = false
+): List<String> = buildList {
+    if (usbBitPerfectActive) add("USB Bit-Perfect")
+    if (!audioOffloadActive) add("Toggle off")
+    if (hasActiveJamesPreset) add("In-app James preset")
+    if (crossfadeEnabled) add("Crossfade")
+    if (equalizerEnabled) add("Equalizer")
+    if (replayGainEnabled) add("ReplayGain")
+    if (bassBoostEnabled) add("Bass Boost")
+    if (virtualizerEnabled) add("Virtualizer")
+    if (monoAudioEnabled) add("Mono Audio")
+    if (playbackRateModified) add("Speed / Pitch")
+    if (skipSilenceEnabled) add("Skip Silence")
+}
 
 /**
  * Speed/pitch changes already disable offload before PlaybackParameters are applied, so

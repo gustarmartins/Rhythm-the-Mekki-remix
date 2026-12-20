@@ -32,6 +32,14 @@
 
     <queries>
         <provider android:authorities="androidx.car.app.connection" />
+        <package android:name="james.dsp" />
+        <package android:name="com.sec.android.app.soundalive" />
+        <package android:name="com.dolby.daxappui" />
+        <package android:name="com.dolby.daxservice" />
+        <package android:name="com.samsung.android.soundassistant" />
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
         <intent>
             <action android:name="android.media.browse.MediaBrowserService" />
         </intent>

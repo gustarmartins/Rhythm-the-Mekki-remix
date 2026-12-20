@@ -97,5 +97,63 @@ class AudioOffloadPolicyTest {
                 skipSilenceEnabled = false
             )
         )
+        assertFalse(
+            isAudioOffloadEligible(
+                audioOffloadActive = true,
+                hasActiveJamesPreset = false,
+                crossfadeEnabled = false,
+                equalizerEnabled = false,
+                replayGainEnabled = false,
+                bassBoostEnabled = false,
+                virtualizerEnabled = false,
+                monoAudioEnabled = false,
+                playbackRateModified = false,
+                skipSilenceEnabled = false,
+                usbBitPerfectActive = true
+            )
+        )
+    }
+
+    @Test
+    fun offloadBlockersReportExactReasons() {
+        assertTrue(
+            audioOffloadBlockers(
+                audioOffloadActive = true,
+                hasActiveJamesPreset = false,
+                crossfadeEnabled = false,
+                equalizerEnabled = false,
+                replayGainEnabled = false,
+                bassBoostEnabled = false,
+                virtualizerEnabled = false,
+                monoAudioEnabled = false,
+                playbackRateModified = false,
+                skipSilenceEnabled = false,
+                usbBitPerfectActive = false
+            ).isEmpty()
+        )
+
+        val blockers = audioOffloadBlockers(
+            audioOffloadActive = false,
+            hasActiveJamesPreset = true,
+            crossfadeEnabled = false,
+            equalizerEnabled = true,
+            replayGainEnabled = false,
+            bassBoostEnabled = false,
+            virtualizerEnabled = false,
+            monoAudioEnabled = false,
+            playbackRateModified = true,
+            skipSilenceEnabled = false,
+            usbBitPerfectActive = true
+        )
+        assertEquals(
+            listOf(
+                "USB Bit-Perfect",
+                "Toggle off",
+                "In-app James preset",
+                "Equalizer",
+                "Speed / Pitch"
+            ),
+            blockers
+        )
     }
 }

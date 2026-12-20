@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmAudioProcessor
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainAudioProcessor
 import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.log10
 
 /**
  * Preserves an end-to-end 32-bit float (`C.ENCODING_PCM_FLOAT`) signal path through Rhythm's
@@ -40,7 +42,8 @@ internal class FloatPcmAudioSink(
     delegate: AudioSink,
     private val rhythmProcessors: List<RhythmAudioProcessor>,
     private val replayGainProcessor: ReplayGainAudioProcessor?,
-    initialSkipSilenceEnabled: Boolean = false
+    initialSkipSilenceEnabled: Boolean = false,
+    private val onFloatLevelStats: ((peakDbfs: Float, clippedSamples: Long, totalSamples: Long) -> Unit)? = null
 ) : ForwardingAudioSink(delegate) {
 
     private val toFloatProcessor = ToFloatPcmAudioProcessor()
@@ -57,7 +60,21 @@ internal class FloatPcmAudioSink(
     private var pendingPresentationTimeUs: Long = C.TIME_UNSET
     private var pendingEncodedAccessUnitCount: Int = 1
 
+    private var peakAbs: Float = 0f
+    private var clippedSamples: Long = 0L
+    private var totalScannedSamples: Long = 0L
+    private var samplesSinceReport: Long = 0L
+    private var currentSampleRateHz: Int = 44100
+    private var currentChannelCount: Int = 2
+
     internal fun isFloatPipelineActive(): Boolean = interceptingFloat
+
+    internal fun resetLevelStats() {
+        peakAbs = 0f
+        clippedSamples = 0L
+        totalScannedSamples = 0L
+        samplesSinceReport = 0L
+    }
 
     override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {
         this.skipSilenceEnabled = skipSilenceEnabled
@@ -66,7 +83,10 @@ internal class FloatPcmAudioSink(
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         clearPendingOutput()
+        resetLevelStats()
         val inputFormat = audioSinkConfig.format
+        currentSampleRateHz = if (inputFormat.sampleRate > 0) inputFormat.sampleRate else 44100
+        currentChannelCount = if (inputFormat.channelCount > 0) inputFormat.channelCount else 2
         replayGainProcessor?.setRootFormat(inputFormat)
 
         val isLinearPcm = MimeTypes.AUDIO_RAW == inputFormat.sampleMimeType &&
@@ -168,7 +188,7 @@ internal class FloatPcmAudioSink(
             toInt16Processor.queueInput(buffer)
             toInt16Processor.output
         } else {
-            processFloatPipeline(buffer)
+            processFloatPipeline(buffer).also { scanFloatBufferLevels(it) }
         }
 
         if (!processed.hasRemaining()) {
@@ -216,6 +236,7 @@ internal class FloatPcmAudioSink(
 
     override fun reset() {
         clearPendingOutput()
+        resetLevelStats()
         interceptingFloat = false
         convertingToInt16ForSkipSilence = false
         toFloatProcessor.reset()
@@ -225,6 +246,35 @@ internal class FloatPcmAudioSink(
         }
         replayGainProcessor?.reset()
         super.reset()
+    }
+
+    private fun scanFloatBufferLevels(buffer: ByteBuffer) {
+        val callback = onFloatLevelStats ?: return
+        var pos = buffer.position()
+        val end = buffer.limit()
+        var localPeak = peakAbs
+        var localClipped = 0L
+        var localCount = 0L
+        while (pos + 3 < end) {
+            val sample = abs(buffer.getFloat(pos))
+            if (sample.isFinite()) {
+                if (sample > localPeak) localPeak = sample
+                if (sample >= 0.9999f) localClipped++
+                localCount++
+            }
+            pos += 4
+        }
+        if (localCount == 0L) return
+        peakAbs = localPeak
+        clippedSamples += localClipped
+        totalScannedSamples += localCount
+        samplesSinceReport += localCount
+        val reportIntervalSamples = (currentSampleRateHz * currentChannelCount / 2).toLong().coerceAtLeast(8192L)
+        if (samplesSinceReport >= reportIntervalSamples) {
+            samplesSinceReport = 0L
+            val peakDbfs = if (localPeak > 0.000001f) (20.0 * log10(localPeak.toDouble())).toFloat() else -120f
+            callback(peakDbfs, clippedSamples, totalScannedSamples)
+        }
     }
 
     private fun processFloatPipeline(inputBuffer: ByteBuffer): ByteBuffer {

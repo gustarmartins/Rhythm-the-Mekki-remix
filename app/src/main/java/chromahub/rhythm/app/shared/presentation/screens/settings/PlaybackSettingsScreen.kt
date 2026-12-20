@@ -372,11 +372,24 @@ fun PlaybackSettingsScreen(
                     )
                 }
 
+                val isAudioPlaybackGroup = group.title == context.getString(R.string.settings_section_audio_playback)
                 Material3SettingsGroup(
                     title = group.title,
                     items = materialItems,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    lastItemShape = if (isAudioPlaybackGroup) {
+                        RoundedCornerShape(
+                            topStart = 24.dp,
+                            topEnd = 24.dp,
+                            bottomStart = 6.dp,
+                            bottomEnd = 6.dp
+                        )
+                    } else null
                 )
+                if (isAudioPlaybackGroup) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    AudioOutputStatusCard(preferUsbOutput = audioRoutingMode == "app")
+                }
             }
 
             item(key = "playback_bottom_spacer") { Spacer(modifier = Modifier.height(100.dp)) }

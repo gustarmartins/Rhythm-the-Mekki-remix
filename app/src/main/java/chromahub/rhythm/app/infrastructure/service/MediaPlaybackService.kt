@@ -197,6 +197,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
 
     private var btInfo: chromahub.rhythm.app.util.BtCodecInfo? = null
     private var btProxy: chromahub.rhythm.app.util.BtCodecInfo.Companion.Proxy? = null
+    private var audioOutputDeviceCallback: android.media.AudioDeviceCallback? = null
 
     var currentLyricTexts: List<String> = emptyList()
     var currentLyricTranslations: List<String> = emptyList()
@@ -301,19 +302,88 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
 
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == "android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED" &&
+            val action = intent?.action ?: return
+            if (action == "android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED" &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             ) {
-                val codecStatus = intent.getParcelableExtra("android.bluetooth.extra.CODEC_STATUS", android.bluetooth.BluetoothCodecStatus::class.java)
-                val newBtInfo = chromahub.rhythm.app.util.BtCodecInfo.fromCodecConfig(codecStatus?.codecConfig)
+                val codecStatus = intent.getParcelableExtra(
+                    "android.bluetooth.extra.CODEC_STATUS",
+                    android.bluetooth.BluetoothCodecStatus::class.java
+                )
+                val deviceName = resolveActiveBtDeviceName()
+                val newBtInfo = chromahub.rhythm.app.util.BtCodecInfo.fromCodecStatus(codecStatus, deviceName)
                 if (newBtInfo != null && newBtInfo != btInfo) {
                     btInfo = newBtInfo
+                    chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateBtCodec(newBtInfo)
                     Log.d(TAG, "New Bluetooth codec config: $btInfo")
-                    if (appSettings.codecMonitoringEnabled.value && appSettings.showCodecNotifications.value) {
+                    if (newBtInfo.codec != null && appSettings.codecMonitoringEnabled.value && appSettings.showCodecNotifications.value) {
                         showCodecNotification(newBtInfo)
                     }
                 }
+                refreshAudioOutputDiagnostics()
+            } else if (action == "android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" ||
+                action == "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED" ||
+                action == "android.bluetooth.action.LE_AUDIO_ACTIVE_DEVICE_CHANGED"
+            ) {
+                btProxy?.refresh()
+                refreshAudioOutputDiagnostics()
             }
+        }
+    }
+
+    private fun resolveActiveBtDeviceName(): String? = try {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        chromahub.rhythm.app.util.AudioCapabilitiesMonitor.activeBluetoothOutputDevice(am, this)?.name
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun refreshAudioOutputDiagnostics() {
+        try {
+            val preferUsb = ::appSettings.isInitialized && appSettings.audioRoutingMode.value == "app"
+            val route = chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
+                .readRouteSnapshot(this, preferUsb)
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateRoute(route)
+
+            if (route.isBluetoothA2dp) {
+                btProxy?.refresh()
+            } else {
+                btInfo = null
+                chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateBtCodec(null)
+            }
+
+            val currentTrack = chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.snapshot.value.track
+            val (supported, directMode, probedFormat) =
+                chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector.probeOffloadSupport(
+                    context = this,
+                    formatMime = currentTrack.formatMime,
+                    sampleRateHz = currentTrack.sampleRateHz,
+                    channelCount = currentTrack.channelCount
+                )
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.update { snapshot ->
+                snapshot.copy(
+                    offload = snapshot.offload.copy(
+                        routeSupportsOffload = supported,
+                        directPlaybackMode = directMode,
+                        probedFormatLabel = probedFormat
+                    )
+                )
+            }
+
+            val systemEffects = chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
+                .querySystemEffectLabels()
+            val installedDspApps = chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
+                .findInstalledDspApps(this)
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateDsp { dsp ->
+                dsp.copy(
+                    platformEqualizerAttached = equalizer != null,
+                    externalEffectSessionSent = externalAudioEffectSessionId,
+                    systemEffectDescriptors = systemEffects,
+                    installedDspApps = installedDspApps
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to refresh audio output diagnostics", e)
         }
     }
 
@@ -715,7 +785,12 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         )
 
         try {
-            val btFilter = IntentFilter("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED")
+            val btFilter = IntentFilter().apply {
+                addAction("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED")
+                addAction("android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED")
+                addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
+                addAction("android.bluetooth.action.LE_AUDIO_ACTIVE_DEVICE_CHANGED")
+            }
             androidx.core.content.ContextCompat.registerReceiver(
                 this,
                 btReceiver,
@@ -723,12 +798,28 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                 androidx.core.content.ContextCompat.RECEIVER_EXPORTED
             )
 
-btProxy = chromahub.rhythm.app.util.BtCodecInfo.getCodec(this) { info ->
-                    if (info != null) {
-                        btInfo = info
-                        Log.d(TAG, "First Bluetooth codec config: $btInfo")
-                    }
-}
+            btProxy = chromahub.rhythm.app.util.BtCodecInfo.getCodec(this) { info ->
+                if (info != null) {
+                    btInfo = info
+                    chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateBtCodec(info)
+                    Log.d(TAG, "Bluetooth codec config: $btInfo")
+                }
+            }
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val deviceCallback = object : android.media.AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                    refreshAudioOutputDiagnostics()
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                    refreshAudioOutputDiagnostics()
+                }
+            }
+            am?.registerAudioDeviceCallback(deviceCallback, android.os.Handler(android.os.Looper.getMainLooper()))
+            audioOutputDeviceCallback = deviceCallback
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.setRefreshHandler {
+                refreshAudioOutputDiagnostics()
+            }
+            refreshAudioOutputDiagnostics()
         } catch (e: Exception) {
             Log.e(TAG, "Error setting up Bluetooth codec monitoring", e)
         }
@@ -4177,6 +4268,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         try {
             unregisterReceiver(btReceiver)
         } catch (_: Exception) {}
+        audioOutputDeviceCallback?.let { cb ->
+            runCatching {
+                (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.unregisterAudioDeviceCallback(cb)
+            }
+        }
+        audioOutputDeviceCallback = null
+        chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.setRefreshHandler(null)
+        btProxy?.close()
         btProxy = null
         try {
             unregisterReceiver(volumeChangeReceiver)
@@ -6192,6 +6291,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             )
             externalAudioEffectSessionId = audioSessionId
         }
+        chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateDsp {
+            it.copy(
+                externalEffectSessionSent = externalAudioEffectSessionId,
+                platformEqualizerAttached = equalizer != null
+            )
+        }
     }
 
     private fun sendAudioEffectSessionBroadcast(action: String, audioSessionId: Int) {
@@ -6364,6 +6469,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             // Mark as successfully initialized
             audioEffectsInitialized = true
             currentAudioEffectsSessionId = audioSessionId
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateDsp {
+                it.copy(platformEqualizerAttached = equalizer != null)
+            }
             Log.d(TAG, "Audio effects initialization completed successfully")
 
         } catch (e: Exception) {
@@ -6806,6 +6914,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             equalizer = null
             currentAudioEffectsSessionId = 0
             audioEffectsInitialized = false
+            chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub.updateDsp {
+                it.copy(platformEqualizerAttached = false)
+            }
             
             // Reset Rhythm processors
             rhythmBassBoostProcessor?.reset()

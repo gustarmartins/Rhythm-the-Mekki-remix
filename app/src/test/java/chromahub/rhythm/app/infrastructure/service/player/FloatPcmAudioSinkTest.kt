@@ -302,4 +302,60 @@ class FloatPcmAudioSinkTest {
         assertEquals(1, delegate.receivedBuffers.size)
         assertEquals(4, delegate.receivedBuffers[0].size)
     }
+
+    @Test
+    fun floatLevelStats_reportsPeakAndClippedSamplesWithoutMutatingOutput() {
+        val delegate = RecordingAudioSink()
+        var reportedPeak = Float.NaN
+        var reportedClipped = -1L
+        var reportedTotal = -1L
+        var reports = 0
+        val sink = FloatPcmAudioSink(
+            delegate = delegate,
+            rhythmProcessors = listOf(RhythmMonoAudioProcessor()),
+            replayGainProcessor = null,
+            onFloatLevelStats = { peakDbfs, clipped, total ->
+                reportedPeak = peakDbfs
+                reportedClipped = clipped
+                reportedTotal = total
+                reports++
+            }
+        )
+
+        sink.configure(AudioSink.AudioSinkConfig.Builder(pcmFormat(C.ENCODING_PCM_FLOAT, sampleRate = 48000, channels = 2)).build())
+
+        // 48000 samples (24000 stereo frames) hits the 0.5s reporting threshold.
+        val sampleCount = 48000
+        val values = FloatArray(sampleCount) { idx ->
+            when (idx) {
+                0 -> 1.0f
+                1 -> -1.0f
+                2 -> 0.99995f
+                else -> 0.25f
+            }
+        }
+        val input = floatBuffer(*values)
+        assertTrue(sink.handleBuffer(input, 0L, 1))
+
+        assertEquals(1, reports)
+        assertEquals(0.0f, reportedPeak, 0.05f)
+        assertEquals(3L, reportedClipped)
+        assertEquals(sampleCount.toLong(), reportedTotal)
+
+        val out = delegate.receivedFloats()
+        assertEquals(sampleCount, out.size)
+        assertEquals(1.0f, out[0], 1e-6f)
+        assertEquals(-1.0f, out[1], 1e-6f)
+        assertEquals(0.99995f, out[2], 1e-6f)
+        assertEquals(0.25f, out[3], 1e-6f)
+
+        // Resetting clears accumulated peak/clip state.
+        sink.resetLevelStats()
+        val quiet = FloatArray(sampleCount) { 0.5f }
+        assertTrue(sink.handleBuffer(floatBuffer(*quiet), 500_000L, 1))
+        assertEquals(2, reports)
+        assertEquals(-6.02f, reportedPeak, 0.05f)
+        assertEquals(0L, reportedClipped)
+        assertEquals(sampleCount.toLong(), reportedTotal)
+    }
 }

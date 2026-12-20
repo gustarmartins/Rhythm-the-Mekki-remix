@@ -45,10 +45,15 @@ import android.net.Uri
 import chromahub.rhythm.app.features.streaming.di.StreamingMusicModule
 import kotlinx.coroutines.runBlocking
 import androidx.media3.datasource.cache.CacheDataSource
+import chromahub.rhythm.app.infrastructure.audio.AudioOutputDiagnosticsCollector
+import chromahub.rhythm.app.infrastructure.audio.AudioOutputStatusHub
+import chromahub.rhythm.app.infrastructure.audio.OffloadProbeSnapshot
 import chromahub.rhythm.app.infrastructure.audio.RhythmAudioProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmBassBoostProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmSpatializationProcessor
 import chromahub.rhythm.app.infrastructure.audio.RhythmMonoAudioProcessor
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import chromahub.rhythm.app.shared.data.model.TransitionSettings
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainAudioProcessor
 import chromahub.rhythm.app.infrastructure.service.player.replaygain.ReplayGainCache
@@ -112,9 +117,12 @@ class RhythmPlayerEngine(
     private var playerBSpatialization: RhythmSpatializationProcessor? = null
     private var playerAMono: RhythmMonoAudioProcessor? = null
     private var playerBMono: RhythmMonoAudioProcessor? = null
+    private var playerAFloatSink: FloatPcmAudioSink? = null
+    private var playerBFloatSink: FloatPcmAudioSink? = null
     private lateinit var playerAReplayGain: ReplayGainAudioProcessor
     private lateinit var playerBReplayGain: ReplayGainAudioProcessor
     private var activeReplayGainProcessor: ReplayGainAudioProcessor? = null
+    private var buildingDeckB: Boolean = false
     private var userVolume: Float = 1.0f
     @Volatile
     var isInternalVolumeAdjustment: Boolean = false
@@ -176,7 +184,16 @@ class RhythmPlayerEngine(
         
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             _activeAudioSessionId.value = audioSessionId
+            AudioOutputStatusHub.updateTrack { it.copy(audioSessionId = audioSessionId) }
             Log.d(TAG, "Audio session ID changed: $audioSessionId")
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            playerAFloatSink?.resetLevelStats()
+            AudioOutputStatusHub.updateTrack {
+                it.copy(peakDbfs = null, clippedSampleCount = 0L, totalScannedSamples = 0L)
+            }
+            publishDspTelemetry(AppSettings.getInstance(context))
         }
         
         override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
@@ -188,7 +205,9 @@ class RhythmPlayerEngine(
                     ReplayGainCache.put(id, info)
                 }
                 activeReplayGainProcessor?.setRootFormat(format)
+                updateTrackFormatTelemetry(format)
             }
+            publishDspTelemetry(AppSettings.getInstance(context))
         }
 
         override fun onVolumeChanged(volume: Float) {
@@ -284,8 +303,11 @@ class RhythmPlayerEngine(
         applyReplayGainSettingsOnProcessor(aReplayGain, appSettings.replayGain.value)
         applyReplayGainSettingsOnProcessor(bReplayGain, appSettings.replayGain.value)
 
+        buildingDeckB = false
         playerA = buildPlayer(handleAudioFocus = false, bassProcessor = aBass, spatialProcessor = aSpatial, monoProcessor = aMono, replayGainProcessor = aReplayGain)
+        buildingDeckB = true
         playerB = buildPlayer(handleAudioFocus = false, bassProcessor = bBass, spatialProcessor = bSpatial, monoProcessor = bMono, replayGainProcessor = bReplayGain)
+        buildingDeckB = false
 
         songDeckJobs = listOf(aJames.observe(playerA, scope), bJames.observe(playerB, scope))
         applyPlaybackRate(appSettings.playbackRate.value)
@@ -298,6 +320,9 @@ class RhythmPlayerEngine(
         activeReplayGainProcessor = aReplayGain
 
         _activeAudioSessionId.value = playerA.audioSessionId
+        AudioOutputStatusHub.updateTrack { it.copy(audioSessionId = playerA.audioSessionId) }
+        publishDspTelemetry(appSettings)
+        AudioOutputStatusHub.requestRefresh()
 
         isReleased = false
         Log.d(TAG, "RhythmPlayerEngine initialized. SessionA=${playerA.audioSessionId}, initialVolume=$initVolume")
@@ -339,6 +364,13 @@ class RhythmPlayerEngine(
             launch { appSettings.playbackRate.collect { applyPlaybackRate(it) } }
             launch { appSettings.gaplessPlayback.collect { updateTrackSelectionParameters() } }
             launch { appSettings.skipSilenceEnabled.collect { updateTrackSelectionParameters() } }
+            launch { appSettings.audioRoutingMode.collect { updateTrackSelectionParameters() } }
+            launch { appSettings.connectedUsbAudioOutput.collect { updateTrackSelectionParameters() } }
+            launch { appSettings.replayGainMode.collect { publishDspTelemetry(appSettings) } }
+            launch { appSettings.replayGainDrc.collect { publishDspTelemetry(appSettings) } }
+            launch { appSettings.replayGainPreamp.collect { publishDspTelemetry(appSettings) } }
+            launch { appSettings.replayGainPreampUntagged.collect { publishDspTelemetry(appSettings) } }
+            launch { appSettings.bassBoostStrength.collect { publishDspTelemetry(appSettings) } }
         }
     }
 
@@ -505,8 +537,22 @@ class RhythmPlayerEngine(
                     delegate = baseSink,
                     rhythmProcessors = rhythmProcessors,
                     replayGainProcessor = replayGainProcessor,
-                    initialSkipSilenceEnabled = appSettings.skipSilenceEnabled.value
-                )
+                    initialSkipSilenceEnabled = appSettings.skipSilenceEnabled.value,
+                    onFloatLevelStats = { peakDbfs, clippedSamples, totalSamples ->
+                        if (replayGainProcessor != null && replayGainProcessor === activeReplayGainProcessor) {
+                            AudioOutputStatusHub.updateTrack {
+                                it.copy(
+                                    isFloatPipeline = true,
+                                    peakDbfs = peakDbfs,
+                                    clippedSampleCount = clippedSamples,
+                                    totalScannedSamples = totalSamples
+                                )
+                            }
+                        }
+                    }
+                ).also { sink ->
+                    if (buildingDeckB) playerBFloatSink = sink else playerAFloatSink = sink
+                }
             }
         }.apply {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
@@ -589,6 +635,41 @@ class RhythmPlayerEngine(
                 }
             })
         }
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                if (::playerA.isInitialized && player === playerA) {
+                    updateTrackFormatTelemetry(format)
+                    publishDspTelemetry(AppSettings.getInstance(context))
+                    AudioOutputStatusHub.requestRefresh()
+                }
+            }
+
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                if (::playerA.isInitialized && player === playerA) {
+                    val isFloat = playerAFloatSink?.isFloatPipelineActive() == true
+                    val encodingLabel = AudioOutputDiagnosticsCollector.formatAudioEncoding(audioTrackConfig.encoding)
+                        ?: if (isFloat) "32-bit Float" else null
+                    AudioOutputStatusHub.updateTrack {
+                        it.copy(
+                            isActualOffload = audioTrackConfig.offload,
+                            audioTrackInitialized = true,
+                            bufferSizeBytes = audioTrackConfig.bufferSize,
+                            outputEncodingLabel = encodingLabel,
+                            isFloatPipeline = isFloat && !audioTrackConfig.offload,
+                            sampleRateHz = if (audioTrackConfig.sampleRate > 0) audioTrackConfig.sampleRate else it.sampleRateHz
+                        )
+                    }
+                }
+            }
+        })
 
         return player
     }
@@ -848,11 +929,23 @@ class RhythmPlayerEngine(
         val outgoingMono = playerAMono
         playerAMono = playerBMono
         playerBMono = outgoingMono
+        val outgoingSink = playerAFloatSink
+        playerAFloatSink = playerBFloatSink
+        playerBFloatSink = outgoingSink
 
         playerA = incomingPlayer
         playerB = outgoingPlayer
         updatePlaylistPreload()
         activeReplayGainProcessor = playerAReplayGain
+        AudioOutputStatusHub.updateTrack {
+            it.copy(
+                audioSessionId = playerA.audioSessionId,
+                peakDbfs = null,
+                clippedSampleCount = 0L,
+                totalScannedSamples = 0L
+            )
+        }
+        publishDspTelemetry(AppSettings.getInstance(context))
 
         // Sync ReplayGain formats for the incoming player
         val mediaIdToSync = playerA.currentMediaItem?.mediaId ?: incomingMediaId
@@ -1037,10 +1130,12 @@ class RhythmPlayerEngine(
             kotlin.math.abs(appSettings.playbackPitch.value - 1f) > 0.001f
 
         val isSkipSilenceEnabled = !isOffloadEnforced && appSettings.skipSilenceEnabled.value
+        val isUsbBitPerfectActive = appSettings.audioRoutingMode.value == "app" && appSettings.connectedUsbAudioOutput.value
+        val hasActiveJamesPreset = jamesLibrary.selection.value.active != null
 
         val isOffloadSupported = isAudioOffloadEligible(
             audioOffloadActive = appSettings.isAudioOffloadActive.value,
-            hasActiveJamesPreset = jamesLibrary.selection.value.active != null,
+            hasActiveJamesPreset = hasActiveJamesPreset,
             crossfadeEnabled = isCrossfadeEnabled,
             equalizerEnabled = isEqualizerEnabled,
             replayGainEnabled = isReplayGainEnabled,
@@ -1048,8 +1143,35 @@ class RhythmPlayerEngine(
             virtualizerEnabled = isVirtualizerEnabled,
             monoAudioEnabled = isMonoAudioEnabled,
             playbackRateModified = isPlaybackRateModified,
-            skipSilenceEnabled = isSkipSilenceEnabled
+            skipSilenceEnabled = isSkipSilenceEnabled,
+            usbBitPerfectActive = isUsbBitPerfectActive
         )
+
+        val blockers = audioOffloadBlockers(
+            audioOffloadActive = appSettings.isAudioOffloadActive.value,
+            hasActiveJamesPreset = hasActiveJamesPreset,
+            crossfadeEnabled = isCrossfadeEnabled,
+            equalizerEnabled = isEqualizerEnabled,
+            replayGainEnabled = isReplayGainEnabled,
+            bassBoostEnabled = isBassBoostEnabled,
+            virtualizerEnabled = isVirtualizerEnabled,
+            monoAudioEnabled = isMonoAudioEnabled,
+            playbackRateModified = isPlaybackRateModified,
+            skipSilenceEnabled = isSkipSilenceEnabled,
+            usbBitPerfectActive = isUsbBitPerfectActive
+        )
+
+        val requested = appSettings.isAudioOffloadActive.value || isOffloadEnforced
+        AudioOutputStatusHub.update { snapshot ->
+            snapshot.copy(
+                offload = snapshot.offload.copy(
+                    requested = requested,
+                    eligible = isOffloadSupported,
+                    blockers = blockers
+                )
+            )
+        }
+        publishDspTelemetry(appSettings)
 
         val audioOffloadPreferences = buildAudioOffloadPreferences(
             offloadEligible = isOffloadSupported,
@@ -1059,6 +1181,69 @@ class RhythmPlayerEngine(
         return baseParameters.buildUpon()
             .setAudioOffloadPreferences(audioOffloadPreferences)
             .build()
+    }
+
+    private fun updateTrackFormatTelemetry(format: androidx.media3.common.Format) {
+        val pcmLabel = AudioOutputDiagnosticsCollector.formatAudioEncoding(format.pcmEncoding)
+        AudioOutputStatusHub.updateTrack {
+            it.copy(
+                formatMime = format.sampleMimeType,
+                sampleRateHz = if (format.sampleRate > 0) format.sampleRate else it.sampleRateHz,
+                channelCount = if (format.channelCount > 0) format.channelCount else it.channelCount,
+                bitrateBps = if (format.bitrate > 0) format.bitrate else 0,
+                inputPcmLabel = pcmLabel
+            )
+        }
+    }
+
+    private fun publishDspTelemetry(appSettings: AppSettings) {
+        val rg = activeReplayGainProcessor
+        val rgTags = rg?.getTags()
+        val hasRgTags = if (rg != null) {
+            rgTags?.trackGain != null || rgTags?.albumGain != null
+        } else null
+        val rgModeLabel = when (appSettings.replayGainMode.value) {
+            1 -> "Track"
+            2 -> "Album"
+            else -> "Off"
+        }
+        val rgGainDb = if (appSettings.replayGain.value && rg != null && rg.targetGain > 0.0001f && hasRgTags == true) {
+            (20.0 * kotlin.math.log10(rg.targetGain.toDouble())).toFloat()
+        } else null
+        val jamesSel = jamesLibrary.selection.value
+        val jamesActive = jamesSel.active
+        val isUsbBitPerfect = appSettings.audioRoutingMode.value == "app" && appSettings.connectedUsbAudioOutput.value
+        val isOffloadEnforced = appSettings.batterySaverActive.value && appSettings.batterySaverEnableOffload.value
+        val isPlaybackRateModified =
+            kotlin.math.abs(appSettings.playbackSpeed.value - 1f) > 0.001f ||
+            kotlin.math.abs(appSettings.playbackPitch.value - 1f) > 0.001f
+
+        AudioOutputStatusHub.updateDsp {
+            it.copy(
+                equalizerEnabled = appSettings.equalizerEnabled.value,
+                bassBoostEnabled = appSettings.bassBoostEnabled.value,
+                bassBoostStrength = appSettings.bassBoostStrength.value,
+                spatializerEnabled = appSettings.virtualizerEnabled.value,
+                monoAudioEnabled = appSettings.monoAudioEnabled.value,
+                replayGainEnabled = appSettings.replayGain.value,
+                replayGainModeLabel = rgModeLabel,
+                replayGainHasTags = hasRgTags,
+                replayGainGainDb = rgGainDb,
+                replayGainDrc = appSettings.replayGainDrc.value,
+                replayGainUntaggedPreampDb = appSettings.replayGainPreampUntagged.value,
+                skipSilenceEnabled = appSettings.skipSilenceEnabled.value,
+                crossfadeEnabled = appSettings.crossfade.value,
+                playbackRateModified = isPlaybackRateModified,
+                usbBitPerfectActive = isUsbBitPerfect,
+                liteOffloadEnforced = isOffloadEnforced,
+                jamesInAppScope = jamesSel.scope.name,
+                jamesInAppActive = jamesActive != null,
+                jamesInAppPresetName = jamesSel.preset?.name,
+                jamesInAppGainDb = jamesActive?.gainDb,
+                jamesInAppCeilingDb = jamesActive?.ceilingDb,
+                jamesInAppOmittedStages = jamesActive?.omitted.orEmpty()
+            )
+        }
     }
 
     fun updateTrackSelectionParameters() {
