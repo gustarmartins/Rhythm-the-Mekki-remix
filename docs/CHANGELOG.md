@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- 
+- Bluetooth lyrics Auto mode, saved per device and off by default. Read one mark from a ruler on the display, and Rhythm keeps each line whole when it fits or has time to scroll. Other lines are split where they are sung, and no line is skipped. Manual settings are kept.
 
 ## [5.5.492.1288 Beta] - 2026-10-01
 

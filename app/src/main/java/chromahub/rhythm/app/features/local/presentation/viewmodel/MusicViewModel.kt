@@ -4824,6 +4824,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         putString("plain_lyrics", plain)
                     }
                     currentLyricsVal?.source?.let { putString("lyrics_source", it) }
+                    // Word timings let the Bluetooth Auto mode split a line where it is sung.
+                    putString("synced_lyrics", synced)
+                    putString("word_by_word_lyrics", currentLyricsVal?.wordByWordLyrics)
                 }
                 controller.sendCustomCommand(
                     androidx.media3.session.SessionCommand("UPDATE_LYRICS_DATA", Bundle.EMPTY),

@@ -3172,6 +3172,14 @@
     <string name="bluetooth_lyrics_legacy_car_mode_desc">Melhore a compatibilidade com visores Bluetooth. Salvo para o dispositivo BT ativo; fila, Reproduzir a seguir, ordem aleatória e repetição permanecem iguais.</string>
     <string name="settings_bluetooth_lyrics_legacy_car_mode">Modo de compatibilidade BT</string>
     <string name="settings_bluetooth_lyrics_legacy_car_mode_desc">Use o modo alternativo de exibição deste dispositivo BT, preservando a fila completa e os controles.</string>
+    <string name="bluetooth_lyrics_auto_title">Automático</string>
+    <string name="bluetooth_lyrics_auto_desc">O Rhythm ajusta cada verso a esta tela. O verso fica inteiro quando cabe ou quando há tempo para rolar; caso contrário, é dividido onde é cantado. Nenhum verso é pulado.</string>
+    <string name="bluetooth_lyrics_auto_summary">Automático · Tempo %1$s · cabe até %2$s</string>
+    <string name="bluetooth_lyrics_auto_width_title">Última marca legível</string>
+    <string name="bluetooth_lyrics_auto_width_desc">Toque uma música, mostre a régua e escolha o último número ou letra completo na tela. A é 10, B é 20, então B3 significa 23.</string>
+    <string name="bluetooth_lyrics_auto_ruler">Mostrar régua por 30 segundos</string>
+    <string name="bluetooth_lyrics_auto_scroll_title">Texto longo rola</string>
+    <string name="bluetooth_lyrics_auto_scroll_desc">Desative se a tela corta títulos longos em vez de rolá-los.</string>
     <string name="bluetooth_lyrics_tuning_title">Sincronização do visor BT</string>
     <string name="bluetooth_lyrics_tuning_desc">Ajuste o atraso e o ritmo do texto no visor do dispositivo Bluetooth.</string>
     <string name="settings_bluetooth_lyrics_tuning">Sincronização do visor BT</string>

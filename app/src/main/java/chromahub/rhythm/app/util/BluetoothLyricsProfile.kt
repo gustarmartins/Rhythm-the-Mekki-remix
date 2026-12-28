@@ -11,7 +11,11 @@ data class BluetoothLyricsProfile(
     val scrollCharsPerSecond: Int = BluetoothLyricsFormatter.DEFAULT_SCROLL_CHARS_PER_SECOND,
     val minChunkHoldMs: Int = BluetoothLyricsFormatter.DEFAULT_MIN_CHUNK_HOLD_MS,
     val metadataUpdateIntervalMs: Int = BluetoothLyricsFormatter.DEFAULT_METADATA_UPDATE_INTERVAL_MS,
-    val textMode: BluetoothLyricsTextMode = BluetoothLyricsTextMode.ROMANIZATION
+    val textMode: BluetoothLyricsTextMode = BluetoothLyricsTextMode.ROMANIZATION,
+    /** Opt-in. The manual values above are kept, so turning Auto off restores them. */
+    val auto: Boolean = false,
+    val panelDigits: Int = BluetoothLyricsAutoPlan.DEFAULT_PANEL_DIGITS,
+    val panelScrolls: Boolean = true
 )
 
 internal fun resolveBluetoothLyricsProfile(

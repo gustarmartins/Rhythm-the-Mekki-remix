@@ -26,18 +26,11 @@ internal fun ListeningControlsDialog(appSettings: AppSettings, onDismiss: () -> 
     val integrations by appSettings.integrationsEnabled.collectAsState()
     var showTextMode by remember { mutableStateOf(false) }
     BluetoothLyricsTuningDialog(
-        currentOffsetMs = initial.offsetMs,
+        initial = initial,
         deviceLabel = device?.name,
-        currentMaxChunkChars = initial.maxChunkChars,
-        currentScrollCharsPerSecond = initial.scrollCharsPerSecond,
-        currentMinChunkHoldMs = initial.minChunkHoldMs,
-        currentMetadataUpdateIntervalMs = initial.metadataUpdateIntervalMs,
-        onApply = { offset, width, scroll, hold, interval ->
-            val latest = currentProfile()
-            appSettings.setBluetoothLyricsProfile(device, latest.copy(
-                offsetMs = offset, maxChunkChars = width, scrollCharsPerSecond = scroll,
-                minChunkHoldMs = hold, metadataUpdateIntervalMs = interval
-            ))
+        onShowRuler = appSettings::showBluetoothRuler,
+        onApply = { edited ->
+            appSettings.setBluetoothLyricsProfile(device, edited.copy(textMode = currentProfile().textMode))
         },
         onDismiss = onDismiss,
         title = stringResource(R.string.home_listening_controls),

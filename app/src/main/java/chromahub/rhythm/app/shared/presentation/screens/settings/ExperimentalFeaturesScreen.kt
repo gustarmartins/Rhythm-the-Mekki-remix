@@ -52,6 +52,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
@@ -99,7 +100,9 @@ import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
+import chromahub.rhythm.app.util.BluetoothLyricsAutoPlan
 import chromahub.rhythm.app.util.BluetoothLyricsFormatter
+import chromahub.rhythm.app.util.BluetoothLyricsProfile
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.HapticType
@@ -142,6 +145,7 @@ import android.widget.TextView
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.core.text.HtmlCompat
 import chromahub.rhythm.app.shared.presentation.components.common.M3FourColorCircularLoader
 import chromahub.rhythm.app.shared.presentation.components.player.PlayingEqIcon
@@ -349,7 +353,11 @@ fun LabsSettingsScreen(
                         SettingItem(
                             MaterialSymbolIcon("sync_alt"),
                             context.getString(R.string.bluetooth_lyrics_tuning_title),
-                            context.getString(
+                            if (activeLyricProfile.auto) context.getString(
+                                R.string.bluetooth_lyrics_auto_summary,
+                                formatBluetoothLyricsOffsetValue(activeLyricProfile.offsetMs),
+                                BluetoothLyricsAutoPlan.rulerMark(activeLyricProfile.panelDigits)
+                            ) else context.getString(
                                 R.string.bluetooth_lyrics_tuning_summary,
                                 formatBluetoothLyricsOffsetValue(
                                     activeLyricProfile.offsetMs
@@ -456,19 +464,13 @@ fun LabsSettingsScreen(
             else appSettings.effectiveBluetoothLyricsProfile(deviceForThisDialog)
         }
         BluetoothLyricsTuningDialog(
-            currentOffsetMs = initialProfile.offsetMs,
+            initial = initialProfile,
             deviceLabel = deviceForThisDialog?.name,
-            currentMaxChunkChars = initialProfile.maxChunkChars,
-            currentScrollCharsPerSecond = initialProfile.scrollCharsPerSecond,
-            currentMinChunkHoldMs = initialProfile.minChunkHoldMs,
-            currentMetadataUpdateIntervalMs = initialProfile.metadataUpdateIntervalMs,
-            onApply = { offsetMs, maxChunkChars, scrollCharsPerSecond, minChunkHoldMs, metadataUpdateIntervalMs ->
+            onShowRuler = appSettings::showBluetoothRuler,
+            onApply = { edited ->
                 val latest = if (deviceForThisDialog == null) appSettings.defaultBluetoothLyricsProfile()
                     else appSettings.effectiveBluetoothLyricsProfile(deviceForThisDialog)
-                appSettings.setBluetoothLyricsProfile(deviceForThisDialog, latest.copy(
-                    offsetMs = offsetMs, maxChunkChars = maxChunkChars,
-                    scrollCharsPerSecond = scrollCharsPerSecond, minChunkHoldMs = minChunkHoldMs,
-                    metadataUpdateIntervalMs = metadataUpdateIntervalMs))
+                appSettings.setBluetoothLyricsProfile(deviceForThisDialog, edited.copy(textMode = latest.textMode))
             },
             onDismiss = { showBluetoothLyricsTuningDialog = false }
         )
@@ -595,24 +597,24 @@ internal fun BluetoothLyricsTextModeDialog(
 
 @Composable
 internal fun BluetoothLyricsTuningDialog(
-    currentOffsetMs: Int,
+    initial: BluetoothLyricsProfile,
     deviceLabel: String?,
-    currentMaxChunkChars: Int,
-    currentScrollCharsPerSecond: Int,
-    currentMinChunkHoldMs: Int,
-    currentMetadataUpdateIntervalMs: Int,
-    onApply: (Int, Int, Int, Int, Int) -> Unit,
+    onShowRuler: (Long) -> Unit,
+    onApply: (BluetoothLyricsProfile) -> Unit,
     onDismiss: () -> Unit,
     title: String? = null,
     quickControls: @Composable () -> Unit = {}
 ) {
-    var draftOffsetMs by remember(currentOffsetMs) { mutableIntStateOf(currentOffsetMs) }
-    var draftMaxChunkChars by remember(currentMaxChunkChars) { mutableIntStateOf(currentMaxChunkChars) }
-    var draftScrollCharsPerSecond by remember(currentScrollCharsPerSecond) { mutableIntStateOf(currentScrollCharsPerSecond) }
-    var draftMinChunkHoldMs by remember(currentMinChunkHoldMs) { mutableIntStateOf(currentMinChunkHoldMs) }
-    var draftMetadataUpdateIntervalMs by remember(currentMetadataUpdateIntervalMs) {
-        mutableIntStateOf(currentMetadataUpdateIntervalMs)
-    }
+    var draftOffsetMs by remember(initial) { mutableIntStateOf(initial.offsetMs) }
+    var draftMaxChunkChars by remember(initial) { mutableIntStateOf(initial.maxChunkChars) }
+    var draftScrollCharsPerSecond by remember(initial) { mutableIntStateOf(initial.scrollCharsPerSecond) }
+    var draftMinChunkHoldMs by remember(initial) { mutableIntStateOf(initial.minChunkHoldMs) }
+    var draftMetadataUpdateIntervalMs by remember(initial) { mutableIntStateOf(initial.metadataUpdateIntervalMs) }
+    // Auto is saved per device, so it needs one to be connected.
+    var draftAuto by remember(initial) { mutableStateOf(initial.auto && deviceLabel != null) }
+    var draftPanelDigits by remember(initial) { mutableIntStateOf(initial.panelDigits) }
+    var draftPanelScrolls by remember(initial) { mutableStateOf(initial.panelScrolls) }
+    DisposableEffect(Unit) { onDispose { onShowRuler(0L) } }
     val minOffset = AppSettings.BLUETOOTH_LYRICS_OFFSET_MIN_MS
     val maxOffset = AppSettings.BLUETOOTH_LYRICS_OFFSET_MAX_MS
     val presets = listOf(-1000, -500, -200, 0, 200, 500, 1000)
@@ -646,6 +648,9 @@ internal fun BluetoothLyricsTuningDialog(
         draftScrollCharsPerSecond = BluetoothLyricsFormatter.DEFAULT_SCROLL_CHARS_PER_SECOND
         draftMinChunkHoldMs = BluetoothLyricsFormatter.DEFAULT_MIN_CHUNK_HOLD_MS
         draftMetadataUpdateIntervalMs = BluetoothLyricsFormatter.DEFAULT_METADATA_UPDATE_INTERVAL_MS
+        draftAuto = false
+        draftPanelDigits = BluetoothLyricsAutoPlan.DEFAULT_PANEL_DIGITS
+        draftPanelScrolls = true
     }
 
     AlertDialog(
@@ -684,9 +689,20 @@ internal fun BluetoothLyricsTuningDialog(
                 }
 
                 quickControls()
-                BluetoothLyricsGuidance()
+                if (deviceLabel != null) {
+                    BluetoothLyricsAutoControls(
+                        auto = draftAuto,
+                        onAutoChange = { draftAuto = it },
+                        panelDigits = draftPanelDigits,
+                        onPanelDigitsChange = { draftPanelDigits = BluetoothLyricsAutoPlan.coercePanelDigits(it) },
+                        panelScrolls = draftPanelScrolls,
+                        onPanelScrollsChange = { draftPanelScrolls = it },
+                        onShowRuler = { onShowRuler(BLUETOOTH_RULER_MS) }
+                    )
+                }
+                if (!draftAuto) BluetoothLyricsGuidance()
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!draftAuto) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.bluetooth_lyrics_presets_title),
                         style = MaterialTheme.typography.labelLarge,
@@ -726,7 +742,7 @@ internal fun BluetoothLyricsTuningDialog(
                     onValueChange = { draftOffsetMs = it }
                 )
 
-                BluetoothLyricsTuningSlider(
+                if (!draftAuto) BluetoothLyricsTuningSlider(
                     title = stringResource(R.string.bluetooth_lyrics_metadata_interval_title),
                     description = stringResource(R.string.bluetooth_lyrics_metadata_interval_help),
                     valueLabel = stringResource(
@@ -743,7 +759,7 @@ internal fun BluetoothLyricsTuningDialog(
                     }
                 )
 
-                BluetoothLyricsTuningSlider(
+                if (!draftAuto) BluetoothLyricsTuningSlider(
                     title = stringResource(R.string.bluetooth_lyrics_max_chunk_title),
                     description = stringResource(R.string.bluetooth_lyrics_max_chunk_help),
                     valueLabel = stringResource(
@@ -757,7 +773,7 @@ internal fun BluetoothLyricsTuningDialog(
                     onValueChange = { draftMaxChunkChars = BluetoothLyricsFormatter.coerceMaxChunkChars(it) }
                 )
 
-                BluetoothLyricsTuningSlider(
+                if (!draftAuto) BluetoothLyricsTuningSlider(
                     title = stringResource(R.string.bluetooth_lyrics_scroll_title),
                     description = stringResource(R.string.bluetooth_lyrics_scroll_help),
                     valueLabel = stringResource(
@@ -773,7 +789,7 @@ internal fun BluetoothLyricsTuningDialog(
                     }
                 )
 
-                BluetoothLyricsTuningSlider(
+                if (!draftAuto) BluetoothLyricsTuningSlider(
                     title = stringResource(R.string.bluetooth_lyrics_min_chunk_hold_title),
                     description = stringResource(R.string.bluetooth_lyrics_min_chunk_hold_help),
                     valueLabel = formatBluetoothLyricsHoldValue(draftMinChunkHoldMs),
@@ -808,11 +824,16 @@ internal fun BluetoothLyricsTuningDialog(
             TextButton(
                 onClick = {
                     onApply(
-                        draftOffsetMs,
-                        draftMaxChunkChars,
-                        draftScrollCharsPerSecond,
-                        draftMinChunkHoldMs,
-                        draftMetadataUpdateIntervalMs
+                        initial.copy(
+                            offsetMs = draftOffsetMs,
+                            maxChunkChars = draftMaxChunkChars,
+                            scrollCharsPerSecond = draftScrollCharsPerSecond,
+                            minChunkHoldMs = draftMinChunkHoldMs,
+                            metadataUpdateIntervalMs = draftMetadataUpdateIntervalMs,
+                            auto = draftAuto,
+                            panelDigits = draftPanelDigits,
+                            panelScrolls = draftPanelScrolls
+                        )
                     )
                     onDismiss()
                 }
@@ -835,6 +856,74 @@ private data class BluetoothLyricsTuningPreset(
     val minChunkHoldMs: Int,
     val metadataUpdateIntervalMs: Int
 )
+
+private const val BLUETOOTH_RULER_MS = 30_000L
+
+@Composable
+private fun BluetoothLyricsAutoControls(
+    auto: Boolean,
+    onAutoChange: (Boolean) -> Unit,
+    panelDigits: Int,
+    onPanelDigitsChange: (Int) -> Unit,
+    panelScrolls: Boolean,
+    onPanelScrollsChange: (Boolean) -> Unit,
+    onShowRuler: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BluetoothLyricsSwitchRow(
+            title = stringResource(R.string.bluetooth_lyrics_auto_title),
+            description = stringResource(R.string.bluetooth_lyrics_auto_desc),
+            checked = auto,
+            onCheckedChange = onAutoChange
+        )
+        if (auto) {
+            BluetoothLyricsTuningSlider(
+                title = stringResource(R.string.bluetooth_lyrics_auto_width_title),
+                description = stringResource(R.string.bluetooth_lyrics_auto_width_desc),
+                valueLabel = BluetoothLyricsAutoPlan.rulerMark(panelDigits),
+                value = panelDigits,
+                valueRange = BluetoothLyricsAutoPlan.MIN_PANEL_DIGITS..BluetoothLyricsAutoPlan.MAX_PANEL_DIGITS - 1,
+                step = 1,
+                onValueChange = onPanelDigitsChange
+            )
+            OutlinedButton(onClick = onShowRuler, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.bluetooth_lyrics_auto_ruler))
+            }
+            BluetoothLyricsSwitchRow(
+                title = stringResource(R.string.bluetooth_lyrics_auto_scroll_title),
+                description = stringResource(R.string.bluetooth_lyrics_auto_scroll_desc),
+                checked = panelScrolls,
+                onCheckedChange = onPanelScrollsChange
+            )
+        }
+    }
+}
+
+@Composable
+private fun BluetoothLyricsSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(text = title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
 
 @Composable
 private fun BluetoothLyricsGuidance() {

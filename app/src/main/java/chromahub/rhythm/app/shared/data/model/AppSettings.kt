@@ -2060,6 +2060,15 @@ class AppSettings private constructor(context: Context) {
         resolveBluetoothLyricsProfile(device, _bluetoothLyricsProfiles.value,
             defaultBluetoothLyricsProfile(), _bluetoothLyricsOffsetPresets.value)
 
+    /** Not saved: until this elapsed-realtime moment the display shows a ruler to measure it. */
+    private val _bluetoothRulerUntilMs = MutableStateFlow(0L)
+    val bluetoothRulerUntilMs: StateFlow<Long> = _bluetoothRulerUntilMs.asStateFlow()
+
+    fun showBluetoothRuler(durationMs: Long) {
+        _bluetoothRulerUntilMs.value =
+            if (durationMs > 0) android.os.SystemClock.elapsedRealtime() + durationMs else 0L
+    }
+
     /** The editor captures device identity on opening, not when Apply is tapped. */
     fun setBluetoothLyricsProfile(device: BluetoothDisplayDevice?, profile: BluetoothLyricsProfile) {
         if (device == null) {

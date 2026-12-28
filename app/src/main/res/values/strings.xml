@@ -2951,6 +2951,14 @@
         <item quantity="one">%d local lyrics folder is available</item>
         <item quantity="other">%d local lyrics folders are available</item>
     </plurals>
+    <string name="bluetooth_lyrics_auto_title">Auto</string>
+    <string name="bluetooth_lyrics_auto_desc">Rhythm fits each line to this display. A line stays whole when it fits or has time to scroll; otherwise it is split where it is sung. No line is skipped.</string>
+    <string name="bluetooth_lyrics_auto_summary">Auto · Timing %1$s · fits up to %2$s</string>
+    <string name="bluetooth_lyrics_auto_width_title">Last mark you can read</string>
+    <string name="bluetooth_lyrics_auto_width_desc">Play a song, show the ruler, then choose the last complete number or letter on the display. A is 10, B is 20, so B3 means 23.</string>
+    <string name="bluetooth_lyrics_auto_ruler">Show ruler for 30 seconds</string>
+    <string name="bluetooth_lyrics_auto_scroll_title">Long text scrolls</string>
+    <string name="bluetooth_lyrics_auto_scroll_desc">Turn this off if the display cuts long titles instead of scrolling them.</string>
     <string name="bluetooth_lyrics_tuning_title">BT device display timing</string>
     <string name="bluetooth_lyrics_tuning_desc">Adjust delay and text timing for Bluetooth device displays.</string>
     <string name="bluetooth_lyrics_tuning_summary">Timing %1$s · %2$d chars · +%3$d/s scroll · every %4$d ms</string>

@@ -78,8 +78,10 @@ import androidx.media3.common.AudioAttributes as ExoAudioAttributes
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import chromahub.rhythm.app.util.BluetoothMetadataRateLimiter
+import chromahub.rhythm.app.util.BluetoothLyricsAutoPlan
 import chromahub.rhythm.app.util.BluetoothLyricsFormatter
 import chromahub.rhythm.app.util.BluetoothLyricsProfile
+import chromahub.rhythm.app.util.BluetoothLyricsWordTiming
 import chromahub.rhythm.app.util.shouldUseForwardingBluetoothMetadata
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.LyricsRomanizationPolicy
@@ -207,6 +209,8 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     var currentLyricRomanizations: List<String> = emptyList()
     var currentLyricTimestamps: LongArray = longArrayOf()
     var currentPlainLyricsLines: List<String> = emptyList()
+    private var currentSyncedLyricsRaw: String? = null
+    private var currentWordByWordLyrics: String? = null
     var currentLyricIndex: Int = -1
     @Volatile private var currentLyricsSongId: String? = null
     private var currentLyricsSource: String? = null
@@ -243,6 +247,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         currentLyricRomanizations = emptyList()
         currentLyricTimestamps = longArrayOf()
         currentPlainLyricsLines = emptyList()
+        currentSyncedLyricsRaw = null
+        currentWordByWordLyrics = null
+        clearAutoLyricPlan()
         currentLyricIndex = -1
         currentLyricsSongId = null
         currentLyricsSource = null
@@ -4712,6 +4719,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         currentLyricRomanizations = romanizations
                         currentLyricTimestamps = timestamps
                         currentPlainLyricsLines = plainLines
+                        currentSyncedLyricsRaw = args.getString("synced_lyrics")
+                        currentWordByWordLyrics = args.getString("word_by_word_lyrics")
                         currentLyricsSongId = currentSongId
                         currentLyricsSource = incomingSource
 
@@ -5070,6 +5079,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private var btVirtualCurrentOriginalIndex = androidx.media3.common.C.INDEX_UNSET
     private var lastBtVirtualQueueMoveMs = 0L
     private val BT_VIRTUAL_QUEUE_MOVE_DEBOUNCE_MS = 400L
+    private val AUTO_LYRIC_GUARD_MS = 250L
+    private val AUTO_LYRIC_RETRY_MS = 60L
+    private val AUTO_LYRIC_MIN_DELAY_MS = 20L
+    private val AUTO_LYRIC_MAX_DELAY_MS = 350L
     @Volatile private var isMutatingBtVirtualQueue = false
     private var btCollapseJob: kotlinx.coroutines.Job? = null
 
@@ -5532,7 +5545,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     Log.w(TAG, "Bluetooth lyrics tick failed", e)
                 }
                 delay(
-                    profile.metadataUpdateIntervalMs
+                    if (profile.auto) autoLyricDelayMs(profile)
+                    else profile.metadataUpdateIntervalMs
                         .coerceIn(
                             BluetoothLyricsFormatter.MIN_METADATA_UPDATE_INTERVAL_MS,
                             350
@@ -5745,6 +5759,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         currentLyricTimestamps = parsed.map { it.timestamp }.toLongArray()
         currentPlainLyricsLines = data.plainLyrics
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        currentSyncedLyricsRaw = synced
+        currentWordByWordLyrics = data.wordByWordLyrics
         currentLyricsSongId = song.id
         currentLyricsSource = data.source
         currentLyricIndex = -1
@@ -5771,10 +5787,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     /** Returns the active Bluetooth device's offset, or zero for non-Bluetooth output. */
     private fun resolvedBluetoothLyricsOffsetMs(): Long {
-        return appSettings.effectiveBluetoothDisplayOffsetMs(
+        return inSongTime(appSettings.effectiveBluetoothDisplayOffsetMs(
             appSettings.currentBluetoothDisplayDevice.value
-        ).toLong()
+        ))
     }
+
+    /** A display delay is real time. At 1.5x the song moves 1.5 times as far during it. */
+    private fun inSongTime(realMs: Int): Long =
+        (realMs * player.playbackParameters.speed.toDouble()).toLong()
 
     private fun tickBluetoothLyrics(profile: BluetoothLyricsProfile) {
         if (!::player.isInitialized || !::appSettings.isInitialized) return
@@ -5804,21 +5824,29 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
         ensureServiceLyricsLoaded(song, textMode = profile.textMode)
         val playbackPositionMs = player.currentPosition
-        val line = resolveServiceBtLyricLine(
-            song.id, playbackPositionMs + profile.offsetMs, profile = profile
+        val ruler = bluetoothRulerLine()
+        val line = ruler ?: resolveServiceBtLyricLine(
+            song.id, playbackPositionMs + inSongTime(profile.offsetMs), profile = profile
         )
+        // Keep the current text for the moment a new plan takes, instead of flashing the title.
+        if (ruler == null && profile.auto && autoLyricPlanJob?.isActive == true) return
         lastServiceBtLyricSongId = song.id
         lastServiceBtLyricLine = line
         if (!bluetoothMetadataRateLimiter.shouldPublish(
                 songId = song.id,
                 line = line,
                 nowMs = SystemClock.elapsedRealtime(),
-                minimumIntervalMs = profile.metadataUpdateIntervalMs.toLong(),
-                minChunkHoldMs = profile.minChunkHoldMs.toLong()
+                // The plan already keeps its lines MIN_GAP_MS apart. This only guards seeks.
+                minimumIntervalMs = if (profile.auto) AUTO_LYRIC_GUARD_MS
+                    else profile.metadataUpdateIntervalMs.toLong(),
+                minChunkHoldMs = if (profile.auto) 0L else profile.minChunkHoldMs.toLong()
             )
         ) {
+            autoLyricPending = profile.auto && line != lastPublishedAutoLine
             return
         }
+        autoLyricPending = false
+        lastPublishedAutoLine = line
         if (delivery.broadcast) {
             statusBroadcaster.broadcastMetadataChanged(
                 song = song,
@@ -5842,6 +5870,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         profile: BluetoothLyricsProfile = appSettings.effectiveBluetoothLyricsProfile()
     ): String? {
         if (currentLyricsSongId != songId) return null
+        if (profile.auto) {
+            val plan = autoLyricPlan(songId, profile)
+            if (plan != null) {
+                val cue = plan.cueAt(positionMs - inSongTime(BluetoothLyricsAutoPlan.MANUAL_TIMING_MS)) ?: return null
+                if (updateCurrentIndex) currentLyricIndex = cue.lineIndex
+                return cue.text.ifEmpty { null }
+            }
+            if (autoLyricPlanJob?.isActive == true) return null
+            // Planning failed: the manual settings below still show the lyrics.
+        }
         val resolved = BluetoothLyricsFormatter.resolveLine(
             positionMs = positionMs,
             timestamps = currentLyricTimestamps,
@@ -5857,6 +5895,79 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ) ?: return null
         if (updateCurrentIndex) currentLyricIndex = resolved.sourceLineIndex
         return resolved.text
+    }
+
+    private class AutoLyricPlanKey(
+        val songId: String, val timestamps: LongArray, val texts: List<String>,
+        val translations: List<String>, val romanizations: List<String>,
+        val mode: BluetoothLyricsTextMode, val panelDigits: Int, val scrolls: Boolean, val speed: Float
+    ) {
+        fun matches(other: AutoLyricPlanKey?): Boolean = other != null && songId == other.songId &&
+            timestamps === other.timestamps && texts === other.texts &&
+            translations === other.translations && romanizations === other.romanizations &&
+            mode == other.mode && panelDigits == other.panelDigits && scrolls == other.scrolls && speed == other.speed
+    }
+
+    private var autoLyricPlanKey: AutoLyricPlanKey? = null
+    private var autoLyricPlan: BluetoothLyricsAutoPlan? = null
+    private var autoLyricPlanJob: kotlinx.coroutines.Job? = null
+    private var autoLyricPending = false
+    private var lastPublishedAutoLine: String? = null
+
+    private fun clearAutoLyricPlan() {
+        autoLyricPlanJob?.cancel()
+        autoLyricPlanJob = null
+        autoLyricPlanKey = null
+        autoLyricPlan = null
+        autoLyricPending = false
+    }
+
+    /** Planned once per song and display setting, off the main thread. Null until it is ready. */
+    private fun autoLyricPlan(songId: String, profile: BluetoothLyricsProfile): BluetoothLyricsAutoPlan? {
+        val key = AutoLyricPlanKey(songId, currentLyricTimestamps, currentLyricTexts, currentLyricTranslations,
+            currentLyricRomanizations, profile.textMode, profile.panelDigits, profile.panelScrolls,
+            player.playbackParameters.speed)
+        if (key.matches(autoLyricPlanKey)) return autoLyricPlan
+        clearAutoLyricPlan()
+        autoLyricPlanKey = key
+        val synced = currentSyncedLyricsRaw
+        val wordByWord = currentWordByWordLyrics
+        autoLyricPlanJob = serviceScope.launch {
+            val plan = withContext(Dispatchers.Default) {
+                runCatching {
+                    val texts = BluetoothLyricsFormatter.selectTexts(
+                        key.mode, key.texts, key.translations, key.romanizations)
+                    val timed = runCatching { BluetoothLyricsWordTiming.read(synced, wordByWord) }
+                        .getOrDefault(emptyList())
+                    BluetoothLyricsAutoPlan.build(
+                        timestamps = key.timestamps,
+                        texts = texts,
+                        wordStarts = BluetoothLyricsWordTiming.align(key.timestamps, texts, timed),
+                        panelDigits = key.panelDigits,
+                        scrolls = key.scrolls,
+                        speed = key.speed
+                    )
+                }.onFailure { Log.w(TAG, "Bluetooth lyrics Auto plan failed", it) }.getOrNull()
+            }
+            if (key === autoLyricPlanKey) autoLyricPlan = plan
+        }
+        return null
+    }
+
+    /** Wakes at the next planned line instead of polling, and often enough to follow a seek. */
+    private fun autoLyricDelayMs(profile: BluetoothLyricsProfile): Long {
+        if (autoLyricPending || autoLyricPlanJob?.isActive == true) return AUTO_LYRIC_RETRY_MS
+        val position = player.currentPosition + inSongTime(profile.offsetMs - BluetoothLyricsAutoPlan.MANUAL_TIMING_MS)
+        val untilNext = autoLyricPlan?.untilNextMs(position) ?: return AUTO_LYRIC_MAX_DELAY_MS
+        val speed = player.playbackParameters.speed.coerceAtLeast(0.1f)
+        return (untilNext / speed).toLong().coerceIn(AUTO_LYRIC_MIN_DELAY_MS, AUTO_LYRIC_MAX_DELAY_MS)
+    }
+
+    /** A changing last character, past the visible edge, restarts scrolling so the ruler stays put. */
+    private fun bluetoothRulerLine(): String? {
+        val remaining = appSettings.bluetoothRulerUntilMs.value - SystemClock.elapsedRealtime()
+        if (remaining <= 0L) return null
+        return BluetoothLyricsAutoPlan.RULER + if (remaining / 1_500L % 2L == 0L) "a" else "b"
     }
 
     private fun applyServiceBtMetadata(song: Song, line: String?) {
