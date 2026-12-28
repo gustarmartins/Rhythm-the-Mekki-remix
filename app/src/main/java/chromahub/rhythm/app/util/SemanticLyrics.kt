@@ -803,6 +803,13 @@ fun parseLrc(lyricText: String, trimEnabled: Boolean, multiLineEnabled: Boolean)
             it.start == lyric.start && !it.endIsImplicit
         }?.end else null
         val words = lyric.words
+        // A line can end up with more than one open word. Close the earlier ones at the next word.
+        words?.forEachIndexed { index, word ->
+            if (word.endInclusive == null && index < words.lastIndex) {
+                val next = words[index + 1].begin
+                word.endInclusive = if (next > word.begin) next - 1uL else word.begin
+            }
+        }
         val wordWithoutEnd = words?.lastOrNull()
         if (wordWithoutEnd != null && wordWithoutEnd.endInclusive == null) {
             wordWithoutEnd.endInclusive = mainEnd?.takeIf { it > wordWithoutEnd.begin }

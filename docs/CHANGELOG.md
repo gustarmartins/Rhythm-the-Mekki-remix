@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Auto mode keeps a romanized or translated line up when it covers several original lines, instead of showing the song title.
+- Read word-timed lyrics in which several words share one timestamp. One such line made the whole file unreadable.
 - Stop re-reading the whole queue for every Bluetooth lyric line while shuffle is on.
 - Keep the automatic mix and the Last.fm suggestions switch as saved when editing the Last.fm key or username.
 - Keep Last.fm results that arrive before a slow connection times out, and retry lookups that failed offline.
