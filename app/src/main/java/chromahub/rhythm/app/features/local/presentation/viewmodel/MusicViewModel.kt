@@ -5197,9 +5197,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val mediaId = mediaItem.mediaId
         val metadata = mediaItem.mediaMetadata
 
-        val title = metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val artist = metadata.artist?.toString().orEmpty().ifBlank { "Unknown Artist" }
-        val album = metadata.albumTitle?.toString().orEmpty().ifBlank { "Unknown Album" }
+        // Media displays may be showing a lyric in these fields, so prefer the saved originals.
+        fun original(key: String) = metadata.extras?.getString(key)?.takeIf { it.isNotBlank() }
+        val title = original(METADATA_EXTRA_ORIGINAL_TITLE)
+            ?: metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val artist = original(METADATA_EXTRA_ORIGINAL_ARTIST)
+            ?: metadata.artist?.toString().orEmpty().ifBlank { "Unknown Artist" }
+        val album = original(METADATA_EXTRA_ORIGINAL_ALBUM)
+            ?: metadata.albumTitle?.toString().orEmpty().ifBlank { "Unknown Album" }
 
         return Song(
             id = if (mediaId.isNotBlank()) mediaId else "external_${title.hashCode()}",

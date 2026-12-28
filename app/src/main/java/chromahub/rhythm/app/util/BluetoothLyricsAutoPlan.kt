@@ -21,6 +21,14 @@ class BluetoothLyricsAutoPlan private constructor(val cues: List<Cue>) {
 
     fun cueAt(positionMs: Long): Cue? = cues.getOrNull(indexAt(positionMs))
 
+    /** The next lyric to be sung, skipping gaps. Null after the last one. */
+    fun nextTextAfter(positionMs: Long): String? {
+        for (index in indexAt(positionMs) + 1 until cues.size) {
+            if (cues[index].text.isNotEmpty()) return cues[index].text
+        }
+        return null
+    }
+
     /** Song time until the next change, or null after the last one. */
     fun untilNextMs(positionMs: Long): Long? =
         cues.getOrNull(indexAt(positionMs) + 1)?.let { it.atMs - positionMs }
@@ -70,6 +78,13 @@ class BluetoothLyricsAutoPlan private constructor(val cues: List<Cue>) {
             digits % 10 == 0 -> ('A' + digits / 10 - 1).toString()
             else -> "${'A' + digits / 10 - 1}${digits % 10}"
         }
+
+        /**
+         * Text for the album row. Null leaves it alone: without a real album name to restore
+         * later, a lyric there could end up saved as the album.
+         */
+        fun albumRow(album: String, nextLine: String?): String? =
+            if (album.isBlank()) null else nextLine ?: album
 
         fun build(
             timestamps: LongArray,

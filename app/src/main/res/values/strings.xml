@@ -2975,6 +2975,8 @@
     <string name="bluetooth_lyrics_auto_ruler">Show ruler for 30 seconds</string>
     <string name="bluetooth_lyrics_auto_scroll_title">Long text scrolls</string>
     <string name="bluetooth_lyrics_auto_scroll_desc">Turn this off if the display cuts long titles instead of scrolling them.</string>
+    <string name="bluetooth_lyrics_auto_next_title">Next line in the album row</string>
+    <string name="bluetooth_lyrics_auto_next_desc">Show the upcoming lyric where this display puts the album name. Songs without an album are left alone. Your library stays unchanged.</string>
     <string name="bluetooth_lyrics_tuning_title">BT device display timing</string>
     <string name="bluetooth_lyrics_tuning_desc">Adjust delay and text timing for Bluetooth device displays.</string>
     <string name="bluetooth_lyrics_tuning_summary">Timing %1$s · %2$d chars · +%3$d/s scroll · every %4$d ms</string>

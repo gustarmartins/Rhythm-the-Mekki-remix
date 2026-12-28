@@ -3571,6 +3571,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         private var ownedMetadataReplacement: OwnedMetadataReplacement? = null
         @Volatile private var injectedTitle: CharSequence? = null
         @Volatile private var injectedArtist: CharSequence? = null
+        @Volatile private var injectedAlbum: CharSequence? = null
         @Volatile private var injectedMediaId: String? = null
         @Volatile private var injectedEntryToken: String? = null
 
@@ -3648,6 +3649,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return base.buildUpon()
                 .setTitle(title)
                 .setArtist(injectedArtist ?: base.artist)
+                .setAlbumTitle(injectedAlbum ?: base.albumTitle)
                 .setExtras(serviceBtCanonicalSong?.takeIf { it.id == currentItem?.mediaId }
                     ?.let { buildServiceBtCanonicalMetadataExtras(it, base.extras) } ?: base.extras)
                 .build()
@@ -3692,7 +3694,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             Log.d(TAG, "Legacy car mode: effective repeat mode changed to $safeMode")
         }
 
-        fun injectLyricMetadata(title: CharSequence?, artist: CharSequence?, mediaId: String? = super.getCurrentMediaItem()?.mediaId) {
+        fun injectLyricMetadata(title: CharSequence?, artist: CharSequence?, mediaId: String? = super.getCurrentMediaItem()?.mediaId, album: CharSequence? = null) {
+            injectedAlbum = album
             injectedTitle = title
             injectedArtist = artist
             injectedMediaId = mediaId
@@ -3705,6 +3708,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (injectedTitle == null && injectedArtist == null && injectedMediaId == null && injectedEntryToken == null) return
             injectedTitle = null
             injectedArtist = null
+            injectedAlbum = null
             injectedMediaId = null
             injectedEntryToken = null
             val md = getMediaMetadata()
@@ -5913,9 +5917,15 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         if (ruler == null && profile.auto && autoLyricPlanJob?.isActive == true) return
         lastServiceBtLyricSongId = song.id
         lastServiceBtLyricLine = line
+        val nextLine = if (ruler == null && profile.auto && profile.showNextLine && currentLyricsSongId == song.id) {
+            autoLyricPlan?.nextTextAfter(
+                playbackPositionMs + inSongTime(profile.offsetMs - BluetoothLyricsAutoPlan.MANUAL_TIMING_MS))
+        } else null
+        // A repeated line still has to be sent when the one after it changes.
+        val published = if (nextLine == null) line else "${line.orEmpty()}\n$nextLine"
         if (!bluetoothMetadataRateLimiter.shouldPublish(
                 songId = song.id,
-                line = line,
+                line = published,
                 nowMs = SystemClock.elapsedRealtime(),
                 // The plan already keeps its lines MIN_GAP_MS apart. This only guards seeks.
                 minimumIntervalMs = if (profile.auto) AUTO_LYRIC_GUARD_MS
@@ -5923,11 +5933,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 minChunkHoldMs = if (profile.auto) 0L else profile.minChunkHoldMs.toLong()
             )
         ) {
-            autoLyricPending = profile.auto && line != lastPublishedAutoLine
+            autoLyricPending = profile.auto && published != lastPublishedAutoLine
             return
         }
         autoLyricPending = false
-        lastPublishedAutoLine = line
+        lastPublishedAutoLine = published
         if (delivery.broadcast) {
             statusBroadcaster.broadcastMetadataChanged(
                 song = song,
@@ -5940,7 +5950,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
         if (delivery.metadata) {
             Log.d(TAG, "Bluetooth lyric publish: path=${if (useForwardingBluetoothMetadata()) "forwarding" else "replace"}")
-            applyServiceBtMetadata(song, line)
+            applyServiceBtMetadata(song, line, nextLine)
         }
     }
 
@@ -6051,7 +6061,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         return BluetoothLyricsAutoPlan.RULER + if (remaining / 1_500L % 2L == 0L) "a" else "b"
     }
 
-    private fun applyServiceBtMetadata(song: Song, line: String?) {
+    private fun applyServiceBtMetadata(song: Song, line: String?, nextLine: String? = null) {
         try {
             val idx = player.currentMediaItemIndex
             if (idx < 0 || idx >= player.mediaItemCount) return
@@ -6064,12 +6074,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 .ifBlank { song.title }
             // Avoid leaving AVRCP displays stuck on "No lyrics" during instrumental gaps.
             val title = line?.takeIf { it.isNotBlank() } ?: song.title.ifBlank { merged }
+            val album = BluetoothLyricsAutoPlan.albumRow(song.album, nextLine)
             val forwarding = player as? RhythmForwardingPlayer
             // Player transition callbacks can be asynchronous. Mark this before dispatch so the
             // first lyric update after a cold start cannot clear its own freshly loaded lyrics.
             lastServiceBtAppliedSongId = song.id
             if (useForwardingBluetoothMetadata() && forwarding != null) {
-                forwarding.injectLyricMetadata(title, merged, song.id)
+                forwarding.injectLyricMetadata(title, merged, song.id, album)
             } else {
                 // Ensure any prior forwarding-only override from a headphone session does not
                 // shadow the replaced item metadata when switching to a car AVRCP device.
@@ -6077,6 +6088,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 val updated = current.mediaMetadata.buildUpon()
                     .setTitle(title)
                     .setArtist(merged)
+                    .apply { if (album != null) setAlbumTitle(album) }
                     .setExtras(buildServiceBtCanonicalMetadataExtras(song, current.mediaMetadata.extras))
                     .build()
                 val updatedItem = current.buildUpon().setMediaMetadata(updated).build()
@@ -6101,13 +6113,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (idx < 0 || idx >= player.mediaItemCount) return
             val current = player.getMediaItemAt(idx)
             val md = current.mediaMetadata
-            if (md.title?.toString() == song.title && md.artist?.toString() == song.artist) {
+            if (md.title?.toString() == song.title && md.artist?.toString() == song.artist &&
+                (song.album.isBlank() || md.albumTitle?.toString() == song.album)
+            ) {
                 lastServiceBtAppliedSongId = null
                 return
             }
             val restored = md.buildUpon()
                 .setTitle(song.title)
                 .setArtist(song.artist)
+                .apply { if (song.album.isNotBlank()) setAlbumTitle(song.album) }
                 .setExtras(buildServiceBtCanonicalMetadataExtras(song, md.extras))
                 .build()
             val restoredItem = current.buildUpon().setMediaMetadata(restored).build()

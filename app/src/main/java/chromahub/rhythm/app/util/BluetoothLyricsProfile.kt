@@ -15,7 +15,9 @@ data class BluetoothLyricsProfile(
     /** Opt-in. The manual values above are kept, so turning Auto off restores them. */
     val auto: Boolean = false,
     val panelDigits: Int = BluetoothLyricsAutoPlan.DEFAULT_PANEL_DIGITS,
-    val panelScrolls: Boolean = true
+    val panelScrolls: Boolean = true,
+    /** Opt-in: use the album row for the next lyric. */
+    val showNextLine: Boolean = false
 )
 
 internal fun resolveBluetoothLyricsProfile(

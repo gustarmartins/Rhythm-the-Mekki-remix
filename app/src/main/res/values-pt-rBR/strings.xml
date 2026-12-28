@@ -3196,6 +3196,8 @@
     <string name="bluetooth_lyrics_auto_ruler">Mostrar régua por 30 segundos</string>
     <string name="bluetooth_lyrics_auto_scroll_title">Texto longo rola</string>
     <string name="bluetooth_lyrics_auto_scroll_desc">Desative se a tela corta títulos longos em vez de rolá-los.</string>
+    <string name="bluetooth_lyrics_auto_next_title">Próximo verso na linha do álbum</string>
+    <string name="bluetooth_lyrics_auto_next_desc">Mostra o verso seguinte onde esta tela exibe o nome do álbum. Músicas sem álbum não mudam. Sua biblioteca continua igual.</string>
     <string name="bluetooth_lyrics_tuning_title">Sincronização do visor BT</string>
     <string name="bluetooth_lyrics_tuning_desc">Ajuste o atraso e o ritmo do texto no visor do dispositivo Bluetooth.</string>
     <string name="settings_bluetooth_lyrics_tuning">Sincronização do visor BT</string>

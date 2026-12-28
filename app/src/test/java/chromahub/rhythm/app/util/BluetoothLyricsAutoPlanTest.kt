@@ -151,6 +151,21 @@ class BluetoothLyricsAutoPlanTest {
         assertNull(plan.untilNextMs(3_000))
     }
 
+    @Test fun nextLineSkipsGapsAndEndsWithTheSong() {
+        val plan = plan(1_000L to "one", 3_000L to "", 5_000L to "two", 7_000L to "two", 9_000L to "three")
+        assertEquals("one", plan.nextTextAfter(0))
+        assertEquals("two", plan.nextTextAfter(1_000))
+        assertEquals("two", plan.nextTextAfter(5_000))
+        assertEquals("three", plan.nextTextAfter(7_000))
+        assertNull(plan.nextTextAfter(9_000))
+    }
+
+    @Test fun albumRowIsOnlyBorrowedWhenItCanBeRestored() {
+        assertEquals("next lyric", BluetoothLyricsAutoPlan.albumRow("Real album", "next lyric"))
+        assertEquals("Real album", BluetoothLyricsAutoPlan.albumRow("Real album", null))
+        assertNull(BluetoothLyricsAutoPlan.albumRow("", "next lyric"))
+    }
+
     @Test fun rulerMarksMatchTheirPosition() {
         (1..59).forEach { digits ->
             val mark = BluetoothLyricsAutoPlan.rulerMark(digits)
@@ -181,6 +196,7 @@ class BluetoothLyricsAutoPlanTest {
             "minChunkHoldMs":650,"offsetMs":-600,"scrollCharsPerSecond":1,"textMode":"ROMANIZATION"}}"""
         val profile = Gson().fromJson<Map<String, BluetoothLyricsProfile>>(saved, type).values.single()
         assertFalse(profile.auto)
+        assertFalse(profile.showNextLine)
         assertEquals(BluetoothLyricsAutoPlan.DEFAULT_PANEL_DIGITS, profile.panelDigits)
         assertTrue(profile.panelScrolls)
         assertEquals(-600, profile.offsetMs)

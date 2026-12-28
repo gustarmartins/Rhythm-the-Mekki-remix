@@ -614,6 +614,7 @@ internal fun BluetoothLyricsTuningDialog(
     var draftAuto by remember(initial) { mutableStateOf(initial.auto && deviceLabel != null) }
     var draftPanelDigits by remember(initial) { mutableIntStateOf(initial.panelDigits) }
     var draftPanelScrolls by remember(initial) { mutableStateOf(initial.panelScrolls) }
+    var draftShowNextLine by remember(initial) { mutableStateOf(initial.showNextLine) }
     DisposableEffect(Unit) { onDispose { onShowRuler(0L) } }
     val minOffset = AppSettings.BLUETOOTH_LYRICS_OFFSET_MIN_MS
     val maxOffset = AppSettings.BLUETOOTH_LYRICS_OFFSET_MAX_MS
@@ -651,6 +652,7 @@ internal fun BluetoothLyricsTuningDialog(
         draftAuto = false
         draftPanelDigits = BluetoothLyricsAutoPlan.DEFAULT_PANEL_DIGITS
         draftPanelScrolls = true
+        draftShowNextLine = false
     }
 
     AlertDialog(
@@ -697,6 +699,8 @@ internal fun BluetoothLyricsTuningDialog(
                         onPanelDigitsChange = { draftPanelDigits = BluetoothLyricsAutoPlan.coercePanelDigits(it) },
                         panelScrolls = draftPanelScrolls,
                         onPanelScrollsChange = { draftPanelScrolls = it },
+                        showNextLine = draftShowNextLine,
+                        onShowNextLineChange = { draftShowNextLine = it },
                         onShowRuler = { onShowRuler(BLUETOOTH_RULER_MS) }
                     )
                 }
@@ -832,7 +836,8 @@ internal fun BluetoothLyricsTuningDialog(
                             metadataUpdateIntervalMs = draftMetadataUpdateIntervalMs,
                             auto = draftAuto,
                             panelDigits = draftPanelDigits,
-                            panelScrolls = draftPanelScrolls
+                            panelScrolls = draftPanelScrolls,
+                            showNextLine = draftShowNextLine
                         )
                     )
                     onDismiss()
@@ -867,6 +872,8 @@ private fun BluetoothLyricsAutoControls(
     onPanelDigitsChange: (Int) -> Unit,
     panelScrolls: Boolean,
     onPanelScrollsChange: (Boolean) -> Unit,
+    showNextLine: Boolean,
+    onShowNextLineChange: (Boolean) -> Unit,
     onShowRuler: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -894,6 +901,12 @@ private fun BluetoothLyricsAutoControls(
                 description = stringResource(R.string.bluetooth_lyrics_auto_scroll_desc),
                 checked = panelScrolls,
                 onCheckedChange = onPanelScrollsChange
+            )
+            BluetoothLyricsSwitchRow(
+                title = stringResource(R.string.bluetooth_lyrics_auto_next_title),
+                description = stringResource(R.string.bluetooth_lyrics_auto_next_desc),
+                checked = showNextLine,
+                onCheckedChange = onShowNextLineChange
             )
         }
     }
