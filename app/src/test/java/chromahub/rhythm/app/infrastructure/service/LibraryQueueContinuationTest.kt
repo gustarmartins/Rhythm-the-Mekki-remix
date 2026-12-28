@@ -145,4 +145,99 @@ class LibraryQueueContinuationTest {
         val emptyScope = scope.copy(whitelistedFolders = emptySet())
         assertTrue(rows.none { (id, path, duration) -> emptyScope.includes(id, path, duration) })
     }
+
+    @Test fun smartRadioPrioritizesLastFmTracksArtistsAndThemesAndSpacesSameArtist() {
+        val metas = listOf(
+            LibrarySongMeta("seed", "jennie", setOf("jennie"), "power trip", setOf("pop")),
+            LibrarySongMeta("j1", "jennie", setOf("jennie"), "solo", setOf("kpop")),
+            LibrarySongMeta("j2", "jennie", setOf("jennie"), "mantra", setOf("kpop")),
+            LibrarySongMeta("bp1", "blackpink", setOf("blackpink", "selena gomez"), "ice cream", setOf("kpop")),
+            LibrarySongMeta("aespa1", "aespa", setOf("aespa"), "drama", setOf("kpop")),
+            LibrarySongMeta("vg1", "newjeans", setOf("newjeans"), "gods", setOf("videogame")),
+            LibrarySongMeta("fav1", "daft punk", setOf("daft punk"), "one more time", setOf("electronic")),
+            LibrarySongMeta("other1", "huey lewis", setOf("huey lewis"), "the power of love", setOf("rock")),
+            LibrarySongMeta("other2", "laura branigan", setOf("laura branigan"), "power of love", setOf("pop80s"))
+        )
+        val signals = chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals(
+            similarTracks = mapOf(("aespa" to "drama") to 0.92, ("blackpink" to "ice cream") to 0.88),
+            similarArtists = mapOf("blackpink" to 0.95, "aespa" to 0.80),
+            tagKeys = setOf("kpop", "videogame"),
+            tagArtists = mapOf("newjeans" to 0.9),
+            tagTracks = mapOf(("newjeans" to "gods") to 0.95),
+            topUserArtists = mapOf("daft punk" to 1.0),
+            topUserTracks = mapOf(("daft punk" to "one more time") to 1.0),
+            seedArtists = setOf("jennie")
+        )
+        val scored = scoreLibraryCandidates(metas, setOf("jennie"), setOf("pop"), "SMART", signals)
+        val plan = planLibraryContinuation(
+            libraryIds = metas.map { it.id },
+            queuedIds = listOf("seed"),
+            currentId = "seed",
+            scores = scored.scores,
+            artistKeysById = metas.associate { it.id to it.primaryArtistKey },
+            bridgeIds = scored.bridgeIds,
+            mixStyle = LibraryMixStyle.RADIO,
+            random = Random(7)
+        )
+        // Entire library survives, seed excluded.
+        assertEquals(metas.map { it.id }.toSet() - "seed", plan.songIds.toSet())
+        // Top 5 must be Last.fm/theme vibe matches — never the unrelated "Power of Love" 80s tracks!
+        val topFive = plan.songIds.take(5).toSet()
+        assertFalse("other1" in topFive)
+        assertFalse("other2" in topFive)
+        assertTrue("bp1" in topFive && "aespa1" in topFive && "vg1" in topFive)
+        // Same-artist tracks j1 and j2 should not sit back-to-back while alternatives exist.
+        val j1Idx = plan.songIds.indexOf("j1")
+        val j2Idx = plan.songIds.indexOf("j2")
+        assertTrue(kotlin.math.abs(j1Idx - j2Idx) > 1)
+        // Personal favorite bridge track appears ahead of completely unrelated random songs.
+        assertTrue(plan.songIds.indexOf("fav1") < plan.songIds.indexOf("other1"))
+        assertTrue(plan.songIds.indexOf("fav1") < plan.songIds.indexOf("other2"))
+    }
+
+    @Test fun genreAndArtistModesUseDistinctSignalsAndRandomStaysUnbiased() {
+        val metas = listOf(
+            LibrarySongMeta("seed", "jennie", setOf("jennie"), "power trip", setOf("pop")),
+            LibrarySongMeta("sameArtist", "jennie", setOf("jennie"), "solo", setOf("kpop")),
+            LibrarySongMeta("themeTrack", "riot", setOf("riot"), "legends never die", setOf("videogame")),
+            LibrarySongMeta("other", "laura branigan", setOf("laura branigan"), "power of love", setOf("rock"))
+        )
+        val signals = chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals(
+            tagKeys = setOf("videogame"),
+            tagArtists = mapOf("riot" to 0.9),
+            similarArtists = mapOf("jennie" to 0.9)
+        )
+        val artistScores = scoreLibraryCandidates(metas, setOf("jennie"), setOf("pop"), "ARTIST_FIRST", signals)
+        assertTrue((artistScores.scores["sameArtist"] ?: 0.0) > (artistScores.scores["themeTrack"] ?: 0.0))
+
+        val genreScores = scoreLibraryCandidates(metas, setOf("jennie"), setOf("pop"), "GENRE_FIRST", signals)
+        assertTrue((genreScores.scores["themeTrack"] ?: 0.0) > (genreScores.scores["sameArtist"] ?: 0.0))
+
+        val randomScores = scoreLibraryCandidates(metas, setOf("jennie"), setOf("pop"), "RANDOM", signals)
+        assertTrue(randomScores.scores.isEmpty())
+        assertTrue(randomScores.bridgeIds.isEmpty())
+    }
+
+    @Test fun contextQueuePreferenceUpgradesOldRandomDefaultWhenLastFmActiveOnlyIfNotExplicit() {
+        assertEquals(
+            "SMART",
+            chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference("RANDOM", explicit = false, lastFmActive = true)
+        )
+        assertEquals(
+            "RANDOM",
+            chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference("RANDOM", explicit = true, lastFmActive = true)
+        )
+        assertEquals(
+            "RANDOM",
+            chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference("RANDOM", explicit = false, lastFmActive = false)
+        )
+        assertEquals(
+            "GENRE_FIRST",
+            chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference("GENRE_FIRST", explicit = true, lastFmActive = true)
+        )
+        assertEquals(
+            "ARTIST_FIRST",
+            chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference("ARTIST_FIRST", explicit = false, lastFmActive = true)
+        )
+    }
 }

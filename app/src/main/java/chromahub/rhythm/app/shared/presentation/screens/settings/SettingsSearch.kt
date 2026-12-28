@@ -414,7 +414,7 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             id = "queue_settings",
             title = context.getString(R.string.settings_queue_title),
             description = context.getString(R.string.settings_queue_desc),
-            keywords = listOf("queue", "shuffle", "auto queue", "playlist", "clear", "remember"),
+            keywords = listOf("queue", "shuffle", "repeat", "auto queue", "autoplay", "recommendations", "last.fm", "playlist", "clear", "remember"),
             icon = RhythmIcons.Queue,
             route = SettingsRoutes.QUEUE,
             parentScreen = context.getString(R.string.settings_section_queue_playback)
@@ -2115,18 +2115,37 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             id = "queue_context_preference",
             title = context.getString(R.string.settings_context_queue_preference),
             description = context.getString(R.string.settings_context_queue_preference_desc),
-            keywords = listOf("auto add", "similar", "related", "artist", "genre", "random", "library", "preference", "match"),
+            keywords = listOf("auto add", "similar", "related", "artist", "genre", "theme", "smart", "radio", "last.fm", "random", "library", "preference", "match"),
             icon = MaterialSymbolIcon("tune", filled = true),
             route = SettingsRoutes.QUEUE,
             parentScreen = context.getString(R.string.settings_queue_title),
             settingKey = "contextQueuePreference"
         ))
         add(SearchableSettingItem(
+            id = "queue_continue_library",
+            title = context.getString(R.string.settings_continue_with_device_library),
+            description = context.getString(R.string.settings_continue_with_device_library_desc),
+            keywords = listOf("autoplay", "continue", "device library", "radio", "auto play", "queue end", "suggestions"),
+            icon = RhythmIcons.Shuffle,
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title),
+            settingKey = "continueWithDeviceLibrary"
+        ))
+        add(SearchableSettingItem(
             id = "queue_lastfm_recommendations",
             title = context.getString(R.string.settings_lastfm_recommendations),
             description = context.getString(R.string.settings_lastfm_recommendations_desc),
-            keywords = listOf("last.fm", "lastfm", "recommendations", "similar", "api key", "radio"),
+            keywords = listOf("last.fm", "lastfm", "recommendations", "similar", "api key", "username", "scrobble", "radio", "theme"),
             icon = MaterialSymbolIcon("explore"),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title)
+        ))
+        add(SearchableSettingItem(
+            id = "queue_lastfm_api_key",
+            title = context.getString(R.string.settings_lastfm_api_key),
+            description = context.getString(R.string.settings_lastfm_key_desc),
+            keywords = listOf("last.fm", "lastfm", "api key", "username", "account", "test connection"),
+            icon = MaterialSymbolIcon("key"),
             route = SettingsRoutes.QUEUE,
             parentScreen = context.getString(R.string.settings_queue_title)
         ))
@@ -2136,8 +2155,8 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             description = context.getString(R.string.settings_queue_repeat_persistence_desc),
             keywords = listOf("repeat", "remember", "save", "persistence", "loop"),
             icon = RhythmIcons.Repeat,
-            route = SettingsRoutes.PLAYBACK,
-            parentScreen = context.getString(R.string.settings_playback_title),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title),
             settingKey = "repeatModePersistence"
         ))
         add(SearchableSettingItem(
@@ -2146,8 +2165,8 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             description = context.getString(R.string.settings_queue_shuffle_persistence_desc),
             keywords = listOf("shuffle", "remember", "save", "persistence", "random"),
             icon = RhythmIcons.Shuffle,
-            route = SettingsRoutes.PLAYBACK,
-            parentScreen = context.getString(R.string.settings_playback_title),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title),
             settingKey = "shuffleModePersistence"
         ))
         add(SearchableSettingItem(
@@ -2156,8 +2175,8 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             description = context.getString(R.string.settings_keep_shuffle_on_selection_desc),
             keywords = listOf("shuffle", "persist", "library", "select", "song", "keep", "queue", "random"),
             icon = MaterialSymbolIcon("shuffle_on", filled = true),
-            route = SettingsRoutes.PLAYBACK,
-            parentScreen = context.getString(R.string.settings_playback_title),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title),
             settingKey = "keepShuffleOnSelection"
         ))
         add(SearchableSettingItem(

@@ -683,6 +683,8 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         private const val EQ_TOGGLE_SETTLE_DELAY_MS = 45L
         private const val EQ_TOGGLE_RAMP_STEPS = 6
         private const val EQ_TOGGLE_RAMP_STEP_DELAY_MS = 22L
+        private const val LIBRARY_RADIO_BATCH_SIZE = 20
+        private const val LIBRARY_RANDOM_BATCH_SIZE = 50
 
         private const val PREF_NAME = "rhythm_preferences"
         private const val PREF_GAPLESS_PLAYBACK = "gapless_playback"
@@ -2891,14 +2893,45 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         libraryContinuationJob = serviceScope.launch {
             try {
                 val rows = playableDeviceLibrary()
-                val relatedArtists = if (appSettings.lastFmRecommendationsEnabled.value) {
-                    // Display metadata may contain Bluetooth lyrics; use the canonical artist.
-                    val artist = rows.firstOrNull { it.id == currentItem.mediaId }?.artist
-                        ?: serviceBtCanonicalSong?.takeIf { it.id == currentItem.mediaId }?.artist
-                        ?: currentItem.mediaMetadata.artist?.toString().orEmpty()
-                    chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared.similarArtists(
-                        appSettings.lastFmApiKey.value, artist)
-                } else emptySet()
+                val mixMode = appSettings.effectiveContextQueuePreference
+                val useLastFm = appSettings.isLastFmActive && mixMode != "RANDOM"
+                val splitEnabled = appSettings.artistSeparatorEnabled.value
+                val splitDelimiters = appSettings.artistSeparatorDelimiters.value
+                val canonicalRow = rows.firstOrNull { it.id == currentItem.mediaId }
+                val canonicalSong = serviceBtCanonicalSong?.takeIf { it.id == currentItem.mediaId }
+                // Display metadata may contain Bluetooth lyrics; prefer canonical DB/song metadata.
+                val seedArtistRaw = canonicalRow?.artist
+                    ?: canonicalSong?.artist
+                    ?: currentItem.mediaMetadata.artist?.toString().orEmpty()
+                val seedTitleRaw = canonicalRow?.title
+                    ?: canonicalSong?.title
+                    ?: currentItem.mediaMetadata.title?.toString().orEmpty()
+                val seedGenreRaw = canonicalRow?.genre ?: canonicalSong?.genre
+                val seedArtistsSplit = chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(
+                    artistName = seedArtistRaw,
+                    delimiters = splitDelimiters,
+                    enabled = splitEnabled
+                ).ifEmpty { listOf(seedArtistRaw).filter { it.isNotBlank() } }
+                val seedArtistKeys = seedArtistsSplit
+                    .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
+                    .filterNot { it in chromahub.rhythm.app.infrastructure.network.UNKNOWN_RECOMMENDATION_ARTISTS }
+                    .toSet()
+                val seedGenreKeys = chromahub.rhythm.app.util.GenreUtils.splitGenres(seedGenreRaw)
+                    .map { chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+
+                val signals = if (useLastFm) {
+                    chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared.recommendationSignals(
+                        key = appSettings.lastFmApiKey.value,
+                        artist = seedArtistRaw,
+                        title = seedTitleRaw,
+                        artistNames = seedArtistsSplit,
+                        username = appSettings.lastFmUsername.value,
+                        mode = mixMode
+                    )
+                } else null
+
                 if (musicAssistantPlayer != null || !appSettings.continueWithDeviceLibrary.value || queueClearedByUser || isMutatingBtVirtualQueue || player.currentMediaItem
                         ?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN) != currentToken) return@launch
                 val currentRepeat = if (btVirtualOriginalQueue != null) btVirtualOriginalRepeatMode else player.repeatMode
@@ -2909,15 +2942,60 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 val snapshot = playbackQueueSnapshot()
                 val libraryIds = rows.map { it.id }.toSet()
                 val played = appSettings.libraryCyclePlayedIds.value.intersect(libraryIds)
-                val preferredIds = if (appSettings.lastFmRecommendationsEnabled.value) rows.filter {
-                    chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it.artist) in relatedArtists
-                }.mapTo(HashSet()) { it.id } else emptySet()
+                val radioMode = mixMode != "RANDOM"
+                val songMetas = if (radioMode) rows.map { row ->
+                    val artistNames = chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(
+                        artistName = row.artist,
+                        delimiters = splitDelimiters,
+                        enabled = splitEnabled
+                    ).ifEmpty { listOf(row.artist).filter { it.isNotBlank() } }
+                    val artistKeys = artistNames
+                        .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
+                        .filter { it.isNotEmpty() }
+                        .toSet()
+                    val primaryKey = artistKeys.firstOrNull().orEmpty()
+                    val genreKeys = chromahub.rhythm.app.util.GenreUtils.splitGenres(row.genre)
+                        .map { chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) }
+                        .filter { it.isNotEmpty() }
+                        .toSet()
+                    LibrarySongMeta(
+                        id = row.id,
+                        primaryArtistKey = primaryKey,
+                        artistKeys = artistKeys,
+                        titleKey = chromahub.rhythm.app.infrastructure.network.recommendationTrackKey(row.title),
+                        genreKeys = genreKeys
+                    )
+                } else emptyList()
+                val scored = if (radioMode) {
+                    scoreLibraryCandidates(
+                        candidates = songMetas,
+                        seedArtistKeys = seedArtistKeys,
+                        seedGenreKeys = seedGenreKeys,
+                        mode = mixMode,
+                        signals = signals
+                    )
+                } else LibraryCandidateScores(emptyMap(), emptySet())
+                val artistKeysById = if (radioMode) {
+                    songMetas.associate { it.id to it.primaryArtistKey }
+                } else emptyMap()
                 val plan = planLibraryContinuation(
-                    rows.map { it.id }, snapshot.items.drop(snapshot.currentIndex.coerceAtLeast(0)).map { it.mediaId },
-                    player.currentMediaItem?.mediaId, playedIds = played, preferredIds = preferredIds)
-                if (plan.songIds.isEmpty()) return@launch
+                    libraryIds = rows.map { it.id },
+                    queuedIds = snapshot.items.drop(snapshot.currentIndex.coerceAtLeast(0)).map { it.mediaId },
+                    currentId = player.currentMediaItem?.mediaId,
+                    playedIds = played,
+                    allowNewCycle = true,
+                    scores = scored.scores,
+                    artistKeysById = artistKeysById,
+                    bridgeIds = scored.bridgeIds,
+                    mixStyle = if (radioMode) LibraryMixStyle.RADIO else LibraryMixStyle.BALANCED_EXPLORE
+                )
+                // Append rolling radio batches so the mix evolves as you listen instead of locking in
+                // the entire library from one seed track or bloating queue persistence.
+                val batchLimit = if (radioMode) LIBRARY_RADIO_BATCH_SIZE else LIBRARY_RANDOM_BATCH_SIZE
+                val selectedIds = plan.songIds.take(batchLimit)
+                if (selectedIds.isEmpty()) return@launch
                 val rowsById = rows.associateBy { it.id }
-                val additions = plan.songIds.mapNotNull { id -> rowsById[id]?.let { row ->
+                val additions = selectedIds.mapNotNull { id -> rowsById[id]?.let { row ->
                     val mime = when (row.path?.substringAfterLast('.')?.lowercase()) {
                         "opus", "opa", "ogg", "oga" -> "audio/ogg"
                         "mka", "mkv" -> "audio/x-matroska"
@@ -3004,7 +3082,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     persistServiceQueue()
                 }
                 libraryContinuationActive = true
-                Log.i(TAG, "Library continuation appended ${additions.size} tracks (newCycle=${plan.startsNewCycle})")
+                Log.i(
+                    TAG,
+                    "Library continuation appended ${additions.size} tracks (mode=$mixMode, lastFm=$useLastFm, matched=${scored.scores.size}, bridges=${scored.bridgeIds.size}, newCycle=${plan.startsNewCycle})"
+                )
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) { Log.e(TAG, "Unable to continue from device library; preserving queue", e) }
         }

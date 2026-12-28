@@ -5603,7 +5603,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun createContextualQueue(song: Song): List<Song> {
         // Build a context-aware queue using user preferences and statistics
-        val pref = appSettings.contextQueuePreference.value
+        val pref = appSettings.effectiveContextQueuePreference
         val maxSize = appSettings.contextQueueSize.value.coerceAtLeast(1)
 
         // Playback history is an exclusion signal for continuation, never an upcoming queue.
@@ -5618,12 +5618,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return persistContextualQueueIfRequested(reordered.take(maxSize))
         }
 
+        // When Last.fm radio is active with device-library continuation enabled, avoid stuffing
+        // a synchronous local-only tail in front of the service's async Last.fm radio batch.
+        if (shouldDeferTailToLastFmContinuation()) {
+            Log.d(TAG, "Deferring contextual tail to async Last.fm continuation (mode=$pref, seed='${song.title}')")
+            return listOf(song)
+        }
+
         // Fall back to the same contextual continuation used by explicit lists.
         val finalQueue = listOf(song) + buildContinuationTail(listOf(song), song)
 
         Log.d(TAG, "Created contextual queue (pref=$pref, size=${finalQueue.size})")
         return persistContextualQueueIfRequested(finalQueue)
     }
+
+    private fun shouldDeferTailToLastFmContinuation(): Boolean =
+        appSettings.continueWithDeviceLibrary.value &&
+            appSettings.isLastFmActive &&
+            appSettings.effectiveContextQueuePreference != "RANDOM"
 
     private fun persistContextualQueueIfRequested(queue: List<Song>): List<Song> {
         // Queue persistence (including EPHEMERAL vs PERSISTENT contextual tails) is owned by
@@ -5649,13 +5661,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val remaining = maxTotal - baseSongs.size
         if (remaining <= 0) return emptyList()
 
-        val pref = appSettings.contextQueuePreference.value
+        val pref = appSettings.effectiveContextQueuePreference
         val library = automaticQueueLibrary()
-        val seedGenres = GenreUtils.splitGenres(seed.genre).map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        val seedGenres = GenreUtils.splitGenres(seed.genre)
+            .map { chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) }
+            .filter { it.isNotEmpty() }.toSet()
+        val splitEnabled = appSettings.artistSeparatorEnabled.value
+        val splitDelimiters = appSettings.artistSeparatorDelimiters.value
+        val seedArtists = ArtistSeparator.splitArtistNames(seed.artist, splitDelimiters, splitEnabled)
+            .ifEmpty { listOf(seed.artist).filter { it.isNotBlank() } }
+            .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
+            .filterNot { it in chromahub.rhythm.app.infrastructure.network.UNKNOWN_RECOMMENDATION_ARTISTS }
+            .toSet()
         val preferred = when (pref) {
-            "ARTIST_FIRST" -> library.filter { it.artist.equals(seed.artist, ignoreCase = true) }
-            "GENRE_FIRST" -> library.filter { other ->
-                GenreUtils.splitGenres(other.genre).any { it.lowercase(java.util.Locale.ROOT) in seedGenres }
+            "ARTIST_FIRST" -> library.filter { other ->
+                ArtistSeparator.splitArtistNames(other.artist, splitDelimiters, splitEnabled)
+                    .any { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) in seedArtists }
+            }
+            "GENRE_FIRST", "SMART" -> library.filter { other ->
+                GenreUtils.splitGenres(other.genre).any {
+                    chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) in seedGenres
+                }
             }
             else -> emptyList()
         }.mapTo(HashSet()) { it.id }
@@ -5708,7 +5734,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val tail = if (autoAddToQueue.value) {
+        val tail = if (autoAddToQueue.value && !shouldDeferTailToLastFmContinuation()) {
             val seed = songs[validStartIndex]
             buildContinuationTail(songs, seed).also {
                 if (it.isNotEmpty()) {
@@ -5716,7 +5742,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } else {
-            Log.d(TAG, "autoAddToQueue off — playing ${songs.size}-song list without continuation")
+            if (shouldDeferTailToLastFmContinuation()) {
+                Log.d(TAG, "Deferring list continuation tail to async Last.fm continuation")
+            } else {
+                Log.d(TAG, "autoAddToQueue off — playing ${songs.size}-song list without continuation")
+            }
             emptyList()
         }
         val finalSongs = songs + tail
@@ -5833,18 +5863,44 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playSongFromSearch(song: Song, searchContextSongs: List<Song>) {
-        if (enqueueSelectionIfRequested(listOf(song))) return
-        val startIndex = searchContextSongs.indexOfFirst { it.id == song.id }
+    fun playSongFromSearch(song: Song, @Suppress("UNUSED_PARAMETER") searchContextSongs: List<Song>) {
+        // Never enqueue unrelated search matches behind the tapped song.
+        val selection = listOf(song)
+        if (enqueueSelectionIfRequested(selection)) return
 
         Log.d(
             TAG,
-            "Playing song from search: ${song.title}, contextSize=${searchContextSongs.size}, startIndex=$startIndex"
+            "Playing single song from search: ${song.title} (ignoring ${searchContextSongs.size} sibling search results)"
         )
 
+        val queueRule = appSettings.listQueueActionBehavior.value
+        val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
+            (mediaController?.mediaItemCount ?: 0) > 0
+        val resumeSelection = queueRule == "play_next" && mediaController?.let {
+            appSettings.shouldResumeOnSongSelection(it.isPlaying, it.playWhenReady)
+        } == true
+        // When replacing the queue from Search and device-library continuation is off but
+        // Auto add is on, build a local continuation tail; otherwise keep the queue to just
+        // the tapped song so async Last.fm/library continuation starts right after it.
+        if (!hasExistingQueue || queueRule == "replace" || resumeSelection) {
+            val songsToPlay = if (!appSettings.continueWithDeviceLibrary.value && autoAddToQueue.value) {
+                selection + buildContinuationTail(selection, song)
+            } else selection
+            replaceListQueue(
+                songs = songsToPlay,
+                startIndex = 0,
+                sourceLabel = "Search",
+                listPlayback = false,
+                explicitShuffle = null,
+                preservePending = resumeSelection,
+                continuationStart = if (songsToPlay.size > 1) 1 else null
+            )
+            return
+        }
+
         playQueueWithUserRule(
-            songs = if (startIndex >= 0) searchContextSongs else listOf(song),
-            startIndex = startIndex.coerceAtLeast(0),
+            songs = selection,
+            startIndex = 0,
             sourceLabel = "Search",
             listPlayback = false
         )

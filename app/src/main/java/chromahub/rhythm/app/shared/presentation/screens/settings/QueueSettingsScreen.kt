@@ -73,20 +73,29 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
 
     val shuffleUsesExoplayer by appSettings.shuffleUsesExoplayer.collectAsState()
     val keepShuffleOnSelection by appSettings.keepShuffleOnSelection.collectAsState()
+    val shuffleModePersistence by appSettings.shuffleModePersistence.collectAsState()
+    val repeatModePersistence by appSettings.repeatModePersistence.collectAsState()
     val autoAddToQueue by appSettings.autoAddToQueue.collectAsState()
     val respectAlbumOnPlay by appSettings.respectAlbumOnPlay.collectAsState()
     val clearQueueOnNewSong by appSettings.clearQueueOnNewSong.collectAsState()
     val hidePlayedQueueSongs by appSettings.hidePlayedQueueSongs.collectAsState()
     val contextQueuePreference by appSettings.contextQueuePreference.collectAsState()
+    val contextQueuePrefExplicit by appSettings.contextQueuePrefExplicit.collectAsState()
     val contextQueuePersistenceRaw by appSettings.contextQueuePersistence.collectAsState()
     val continueWithLibrary by appSettings.continueWithDeviceLibrary.collectAsState()
     val lastFmEnabled by appSettings.lastFmRecommendationsEnabled.collectAsState()
     val lastFmKey by appSettings.lastFmApiKey.collectAsState()
+    val lastFmUsername by appSettings.lastFmUsername.collectAsState()
+    val lastFmStatus by chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared.lastStatus.collectAsState()
     var showLastFmKeyDialog by remember { mutableStateOf(false) }
     val showAlreadyPlayedSongsInQueue = !hidePlayedQueueSongs
-    val effectiveContextQueuePreference = contextQueuePreference.takeIf {
-        it in setOf("ARTIST_FIRST", "GENRE_FIRST")
-    } ?: "RANDOM"
+    val lastFmActive = lastFmEnabled && lastFmKey.isNotBlank()
+    val effectiveContextQueuePreference = chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference(
+        storedPreference = contextQueuePreference,
+        explicit = contextQueuePrefExplicit,
+        lastFmActive = lastFmActive
+    )
+    val mixEnabled = autoAddToQueue || continueWithLibrary
     val showQueueDialog by appSettings.showQueueDialog.collectAsState()
     val listQueueActionBehavior by appSettings.listQueueActionBehavior.collectAsState()
     val queuePersistenceEnabled by appSettings.queuePersistenceEnabled.collectAsState()
@@ -181,25 +190,40 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                             onToggleChange = { appSettings.setClearQueueOnNewSong(it) }
                         )
                     )
-                    add(
-                        SettingItem(
-                            RhythmIcons.Shuffle,
-                            context.getString(R.string.settings_use_exoplayer_shuffle),
-                            context.getString(R.string.settings_use_exoplayer_shuffle_desc),
-                            toggleState = shuffleUsesExoplayer,
-                            onToggleChange = { appSettings.setShuffleUsesExoplayer(it) }
-                        )
-                    )
-                    add(
-                        SettingItem(
-                            RhythmIcons.Shuffle,
-                            context.getString(R.string.settings_keep_shuffle_on_selection),
-                            context.getString(R.string.settings_keep_shuffle_on_selection_desc),
-                            toggleState = keepShuffleOnSelection,
-                            onToggleChange = { appSettings.setKeepShuffleOnSelection(it) }
-                        )
-                    )
                 }
+            ),
+            SettingGroup(
+                title = context.getString(R.string.settings_section_shuffle_repeat),
+                items = listOf(
+                    SettingItem(
+                        RhythmIcons.Shuffle,
+                        context.getString(R.string.settings_use_exoplayer_shuffle),
+                        context.getString(R.string.settings_use_exoplayer_shuffle_desc),
+                        toggleState = shuffleUsesExoplayer,
+                        onToggleChange = { appSettings.setShuffleUsesExoplayer(it) }
+                    ),
+                    SettingItem(
+                        MaterialSymbolIcon("shuffle_on", filled = true),
+                        context.getString(R.string.settings_keep_shuffle_on_selection),
+                        context.getString(R.string.settings_keep_shuffle_on_selection_desc),
+                        toggleState = keepShuffleOnSelection,
+                        onToggleChange = { appSettings.setKeepShuffleOnSelection(it) }
+                    ),
+                    SettingItem(
+                        RhythmIcons.Shuffle,
+                        context.getString(R.string.settings_remember_shuffle_mode),
+                        context.getString(R.string.settings_remember_shuffle_mode_desc),
+                        toggleState = shuffleModePersistence,
+                        onToggleChange = { appSettings.setShuffleModePersistence(it) }
+                    ),
+                    SettingItem(
+                        RhythmIcons.Repeat,
+                        context.getString(R.string.settings_remember_repeat_mode),
+                        context.getString(R.string.settings_remember_repeat_mode_desc),
+                        toggleState = repeatModePersistence,
+                        onToggleChange = { appSettings.setRepeatModePersistence(it) }
+                    )
+                )
             ),
             SettingGroup(
                 title = context.getString(R.string.settings_queue_autofill),
@@ -213,19 +237,54 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                             onToggleChange = { appSettings.setAutoAddToQueue(it) }
                         )
                     )
+                    add(SettingItem(
+                        RhythmIcons.Shuffle,
+                        context.getString(R.string.settings_continue_with_device_library),
+                        context.getString(R.string.settings_continue_with_device_library_desc),
+                        toggleState = continueWithLibrary,
+                        onToggleChange = { appSettings.setContinueWithDeviceLibrary(it) }
+                    ))
                     add(
                         SettingItem(
                             RhythmIcons.Tune,
                             context.getString(R.string.settings_context_queue_preference),
                             when (effectiveContextQueuePreference) {
+                                "SMART" -> context.getString(R.string.settings_context_pref_smart)
                                 "ARTIST_FIRST" -> context.getString(R.string.settings_context_pref_artist_first)
                                 "GENRE_FIRST" -> context.getString(R.string.settings_context_pref_genre_first)
                                 else -> context.getString(R.string.settings_context_pref_random)
                             },
                             onClick = { showContextPrefBottomSheet = true },
-                            enabled = autoAddToQueue
+                            enabled = mixEnabled
                         )
                     )
+                    add(SettingItem(
+                        MaterialSymbolIcon("explore"),
+                        context.getString(R.string.settings_lastfm_recommendations),
+                        buildString {
+                            append(context.getString(R.string.settings_lastfm_recommendations_desc))
+                            if (lastFmActive && !lastFmStatus.isNullOrBlank()) {
+                                append("\n")
+                                append(lastFmStatus)
+                            }
+                        },
+                        toggleState = lastFmEnabled,
+                        onToggleChange = { enabled ->
+                            if (enabled && lastFmKey.isBlank()) showLastFmKeyDialog = true
+                            else appSettings.setLastFmRecommendationsEnabled(enabled)
+                        }
+                    ))
+                    add(SettingItem(
+                        MaterialSymbolIcon("key"),
+                        context.getString(R.string.settings_lastfm_api_key),
+                        when {
+                            lastFmKey.isBlank() -> context.getString(R.string.settings_lastfm_key_not_set)
+                            lastFmEnabled && lastFmUsername.isNotBlank() -> context.getString(R.string.settings_lastfm_key_saved_active_user, lastFmUsername)
+                            lastFmEnabled -> context.getString(R.string.settings_lastfm_key_saved_active)
+                            else -> context.getString(R.string.settings_lastfm_key_saved_paused)
+                        },
+                        onClick = { showLastFmKeyDialog = true }
+                    ))
                     add(
                         SettingItem(
                             RhythmIcons.Repeat,
@@ -235,28 +294,6 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                             enabled = autoAddToQueue
                         )
                     )
-                    add(SettingItem(
-                        RhythmIcons.Shuffle,
-                        context.getString(R.string.settings_continue_with_device_library),
-                        context.getString(R.string.settings_continue_with_device_library_desc),
-                        toggleState = continueWithLibrary,
-                        onToggleChange = { appSettings.setContinueWithDeviceLibrary(it) }
-                    ))
-                    add(SettingItem(
-                        MaterialSymbolIcon("explore"),
-                        context.getString(R.string.settings_lastfm_recommendations),
-                        context.getString(R.string.settings_lastfm_recommendations_desc),
-                        toggleState = lastFmEnabled,
-                        onToggleChange = { enabled ->
-                            if (enabled && lastFmKey.isBlank()) showLastFmKeyDialog = true
-                            else appSettings.setLastFmRecommendationsEnabled(enabled)
-                        }
-                    ))
-                    if (lastFmEnabled) add(SettingItem(
-                        MaterialSymbolIcon("key"),
-                        context.getString(R.string.settings_lastfm_api_key),
-                        onClick = { showLastFmKeyDialog = true }
-                    ))
                 }
             ),
             SettingGroup(
@@ -394,6 +431,10 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
 
     if (showLastFmKeyDialog) {
         var editedKey by remember { mutableStateOf(lastFmKey) }
+        var editedUsername by remember { mutableStateOf(lastFmUsername) }
+        var testing by remember { mutableStateOf(false) }
+        var testFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+        val scope = rememberCoroutineScope()
         AlertDialog(
             onDismissRequest = { showLastFmKeyDialog = false },
             title = { Text(stringResource(R.string.settings_lastfm_api_key)) },
@@ -402,22 +443,71 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                     Text(stringResource(R.string.settings_lastfm_key_desc))
                     OutlinedTextField(
                         value = editedKey,
-                        onValueChange = { editedKey = it },
+                        onValueChange = {
+                            editedKey = it
+                            testFeedback = null
+                        },
                         singleLine = true,
                         label = { Text(stringResource(R.string.settings_lastfm_api_key)) },
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
-                    TextButton(onClick = {
-                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://www.last.fm/api/account/create")))
-                    }) { Text(stringResource(R.string.settings_lastfm_get_key)) }
+                    OutlinedTextField(
+                        value = editedUsername,
+                        onValueChange = {
+                            editedUsername = it
+                            testFeedback = null
+                        },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.settings_lastfm_username)) },
+                        supportingText = { Text(stringResource(R.string.settings_lastfm_username_hint)) }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = editedKey.isNotBlank() && !testing,
+                            onClick = {
+                                testing = true
+                                testFeedback = null
+                                scope.launch {
+                                    val result = chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared
+                                        .verifyCredentials(editedKey, editedUsername)
+                                    testing = false
+                                    testFeedback = result.fold(
+                                        onSuccess = { true to it },
+                                        onFailure = { false to (it.message ?: "Connection failed") }
+                                    )
+                                }
+                            }
+                        ) {
+                            Text(stringResource(if (testing) R.string.settings_lastfm_testing else R.string.settings_lastfm_test_connection))
+                        }
+                        TextButton(onClick = {
+                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://www.last.fm/api/account/create")))
+                        }) { Text(stringResource(R.string.settings_lastfm_get_key)) }
+                    }
+                    testFeedback?.let { (ok, message) ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val hasKey = editedKey.trim().isNotBlank()
                     appSettings.setLastFmApiKey(editedKey)
-                    appSettings.setLastFmRecommendationsEnabled(editedKey.isNotBlank())
+                    appSettings.setLastFmUsername(editedUsername)
+                    appSettings.setLastFmRecommendationsEnabled(hasKey)
+                    if (hasKey && !contextQueuePrefExplicit) {
+                        appSettings.setContextQueuePreference("SMART")
+                    }
                     showLastFmKeyDialog = false
                 }) { Text(stringResource(R.string.ui_save)) }
             },

@@ -178,9 +178,10 @@ fun ContextQueuePreferenceBottomSheet(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val options = listOf(
-        "RANDOM" to context.getString(R.string.settings_context_pref_random),
-        "ARTIST_FIRST" to context.getString(R.string.settings_context_pref_artist_first),
-        "GENRE_FIRST" to context.getString(R.string.settings_context_pref_genre_first)
+        Triple("SMART", context.getString(R.string.settings_context_pref_smart), context.getString(R.string.settings_context_pref_smart_desc)),
+        Triple("ARTIST_FIRST", context.getString(R.string.settings_context_pref_artist_first), context.getString(R.string.settings_context_pref_artist_first_desc)),
+        Triple("GENRE_FIRST", context.getString(R.string.settings_context_pref_genre_first), context.getString(R.string.settings_context_pref_genre_first_desc)),
+        Triple("RANDOM", context.getString(R.string.settings_context_pref_random), context.getString(R.string.settings_context_pref_random_desc))
     )
 
     RhythmAdaptiveModalSheet(
@@ -211,7 +212,7 @@ fun ContextQueuePreferenceBottomSheet(
                     .padding(start = 24.dp, end = 24.dp + endPadding, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                options.forEachIndexed { index, (key, label) ->
+                options.forEachIndexed { index, (key, label, desc) ->
                     val isSelected = currentPreference == key
 
                     Card(
@@ -235,18 +236,30 @@ fun ContextQueuePreferenceBottomSheet(
                                 .padding(18.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
 
                             if (isSelected) {
+                                Spacer(modifier = Modifier.width(12.dp))
                                 Icon(
                                     imageVector = RhythmIcons.CheckCircle,
                                     contentDescription = context.getString(R.string.ui_selected),

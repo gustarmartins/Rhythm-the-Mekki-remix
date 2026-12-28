@@ -512,8 +512,10 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_AUTO_ADD_TO_QUEUE = "auto_add_to_queue"
         private const val KEY_RESPECT_ALBUM_ON_PLAY = "respect_album_on_play"
         private const val KEY_CLEAR_QUEUE_ON_NEW_SONG = "clear_queue_on_new_song"
-        private const val KEY_CONTEXT_QUEUE_PREFERENCE = "context_queue_preference" // ARTIST_FIRST | GENRE_FIRST
+        private const val KEY_CONTEXT_QUEUE_PREFERENCE = "context_queue_preference" // SMART | ARTIST_FIRST | GENRE_FIRST | RANDOM
+        private const val KEY_CONTEXT_QUEUE_PREF_EXPLICIT = "context_queue_pref_explicit"
         private const val KEY_CONTEXT_QUEUE_PERSISTENCE = "context_queue_persistence" // EPHEMERAL | PERSISTENT
+        private const val KEY_LASTFM_USERNAME = "lastfm_username"
         private const val KEY_CONTEXT_QUEUE_SIZE = "context_queue_size" // default number of contextual tracks to build
         private const val KEY_HIDE_PLAYED_SONGS_IN_QUEUE = "hide_played_songs_in_queue"
         private const val KEY_SHOW_QUEUE_DIALOG = "show_queue_dialog"
@@ -1465,6 +1467,9 @@ class AppSettings private constructor(context: Context) {
     private val _contextQueuePreference = MutableStateFlow(prefs.getString(KEY_CONTEXT_QUEUE_PREFERENCE, "RANDOM")!!)
     val contextQueuePreference: StateFlow<String> = _contextQueuePreference.asStateFlow()
 
+    private val _contextQueuePrefExplicit = MutableStateFlow(prefs.getBoolean(KEY_CONTEXT_QUEUE_PREF_EXPLICIT, false))
+    val contextQueuePrefExplicit: StateFlow<Boolean> = _contextQueuePrefExplicit.asStateFlow()
+
     // Independent of the retained queue: replacing a search or compacting history must not
     // make automatically selected songs eligible again before the library cycle is complete.
     private val _libraryCyclePlayedIds = MutableStateFlow(
@@ -1491,6 +1496,23 @@ class AppSettings private constructor(context: Context) {
     val lastFmRecommendationsEnabled: StateFlow<Boolean> = _lastFmRecommendationsEnabled.asStateFlow()
     private val _lastFmApiKey = MutableStateFlow(prefs.getString("lastfm_api_key", "").orEmpty())
     val lastFmApiKey: StateFlow<String> = _lastFmApiKey.asStateFlow()
+    private val _lastFmUsername = MutableStateFlow(prefs.getString(KEY_LASTFM_USERNAME, "").orEmpty())
+    val lastFmUsername: StateFlow<String> = _lastFmUsername.asStateFlow()
+
+    val isLastFmActive: Boolean
+        get() = _lastFmRecommendationsEnabled.value && _lastFmApiKey.value.isNotBlank()
+
+    /**
+     * Resolves the effective automatic mix mode. Installs that already enabled Last.fm before
+     * SMART existed (stored value "RANDOM", never explicitly picked) upgrade to SMART automatically,
+     * while an explicit choice of RANDOM is always honored.
+     */
+    val effectiveContextQueuePreference: String
+        get() = resolveContextQueuePreference(
+            storedPreference = _contextQueuePreference.value,
+            explicit = _contextQueuePrefExplicit.value,
+            lastFmActive = isLastFmActive
+        )
 
     fun setLastFmRecommendationsEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("lastfm_recommendations_enabled", enabled) }
@@ -1501,6 +1523,12 @@ class AppSettings private constructor(context: Context) {
         val value = key.trim()
         prefs.edit { putString("lastfm_api_key", value) }
         _lastFmApiKey.value = value
+    }
+
+    fun setLastFmUsername(username: String) {
+        val value = username.trim().removePrefix("@")
+        prefs.edit { putString(KEY_LASTFM_USERNAME, value) }
+        _lastFmUsername.value = value
     }
 
     private val _contextQueuePersistence = MutableStateFlow(prefs.getString(KEY_CONTEXT_QUEUE_PERSISTENCE, "EPHEMERAL")!!)
@@ -3834,8 +3862,12 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
 
     // Context queue settings
     fun setContextQueuePreference(pref: String) {
-        prefs.edit { putString(KEY_CONTEXT_QUEUE_PREFERENCE, pref) }
+        prefs.edit {
+            putString(KEY_CONTEXT_QUEUE_PREFERENCE, pref)
+            putBoolean(KEY_CONTEXT_QUEUE_PREF_EXPLICIT, true)
+        }
         _contextQueuePreference.value = pref
+        _contextQueuePrefExplicit.value = true
     }
 
     fun setContextQueuePersistence(value: String) {
@@ -7586,4 +7618,14 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         }
         _expressiveShapePreset.value = "CUSTOM"
     }
+}
+
+internal fun resolveContextQueuePreference(
+    storedPreference: String,
+    explicit: Boolean,
+    lastFmActive: Boolean
+): String = when (storedPreference) {
+    "SMART", "ARTIST_FIRST", "GENRE_FIRST" -> storedPreference
+    "RANDOM" -> if (!explicit && lastFmActive) "SMART" else "RANDOM"
+    else -> if (lastFmActive) "SMART" else "RANDOM"
 }

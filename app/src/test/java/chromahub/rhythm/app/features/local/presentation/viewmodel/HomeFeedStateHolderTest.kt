@@ -210,4 +210,32 @@ class HomeFeedStateHolderTest {
         assertEquals(1, calls)
         assertEquals(6, original.albums.size)
     }
+
+    @Test fun fullLastFmSignalsRankSimilarTracksThemesAndPersonalFavoritesAboveUnrelatedSongs() = runBlocking {
+        val songs = listOf(
+            song("recent", "JENNIE").copy(title = "Power Trip", genre = "Pop"),
+            song("simTrack", "aespa").copy(title = "Drama", genre = "K-Pop"),
+            song("tagHit", "NewJeans").copy(title = "GODS", genre = "Video Game"),
+            song("userHit", "Daft Punk").copy(title = "One More Time", genre = "Electronic"),
+            song("unrelated", "Laura Branigan").copy(title = "Power of Love", genre = "80s Pop")
+        )
+        val holder = HomeFeedStateHolder(
+            scope = this,
+            now = { 1000 },
+            random = Random(9),
+            fetchSignals = { _, artist, title, _ ->
+                assertEquals("JENNIE", artist)
+                assertEquals("Power Trip", title)
+                chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals(
+                    similarTracks = mapOf(("aespa" to "drama") to 0.95),
+                    tagKeys = setOf("videogame"),
+                    topUserTracks = mapOf(("daft punk" to "one more time") to 1.0)
+                )
+            }
+        )
+        holder.update(input().copy(songs = songs, recentlyPlayed = listOf(songs.first()), recommendedCount = 3, lastFmUsername = "mekki"))
+        holder.awaitFeed()
+        assertTrue(holder.feed.value.usesLastFm)
+        assertEquals(listOf("simTrack", "userHit", "tagHit"), holder.feed.value.recommendations.map { it.id })
+    }
 }

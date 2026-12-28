@@ -2,11 +2,16 @@
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
 import android.os.SystemClock
+import chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals
 import chromahub.rhythm.app.infrastructure.network.LastFmRecommendations
+import chromahub.rhythm.app.infrastructure.network.UNKNOWN_RECOMMENDATION_ARTISTS
 import chromahub.rhythm.app.infrastructure.network.recommendationArtistKey
+import chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey
+import chromahub.rhythm.app.infrastructure.network.recommendationTrackKey
 import chromahub.rhythm.app.shared.data.model.Album
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.util.ArtistSeparator
+import chromahub.rhythm.app.util.GenreUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +33,8 @@ internal data class HomeFeedInput(
     val lastFmEnabled: Boolean,
     val lastFmKey: String,
     val splitArtists: Boolean,
-    val artistDelimiters: String
+    val artistDelimiters: String,
+    val lastFmUsername: String = ""
 )
 
 internal data class HomeFeedSnapshot(
@@ -42,9 +48,8 @@ internal class HomeFeedStateHolder(
     private val scope: CoroutineScope,
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val random: Random = Random.Default,
-    private val similarArtists: suspend (String, String) -> Set<String> = { key, artist ->
-        LastFmRecommendations.shared.similarArtists(key, artist)
-    }
+    private val similarArtists: suspend (String, String) -> Set<String> = DEFAULT_SIMILAR_ARTISTS,
+    private val fetchSignals: (suspend (HomeFeedInput, String, String, List<String>) -> LastFmRecommendationSignals)? = null
 ) {
     private val _feed = MutableStateFlow(HomeFeedSnapshot())
     val feed = _feed.asStateFlow()
@@ -54,7 +59,7 @@ internal class HomeFeedStateHolder(
     private var refreshedAt: Long? = null
     private var job: Job? = null
     private var generation = 0L
-    private var relatedArtists = emptySet<String>()
+    private var signals = LastFmRecommendationSignals()
 
     fun update(next: HomeFeedInput, force: Boolean = false) {
         val previous = input
@@ -64,15 +69,18 @@ internal class HomeFeedStateHolder(
         input = next
         val rotate = force || expired
         val recommendationSettingsChanged = previous == null ||
-            previous.lastFmEnabled != next.lastFmEnabled || previous.lastFmKey != next.lastFmKey ||
-            previous.splitArtists != next.splitArtists || previous.artistDelimiters != next.artistDelimiters ||
+            previous.lastFmEnabled != next.lastFmEnabled ||
+            previous.lastFmKey != next.lastFmKey ||
+            previous.lastFmUsername != next.lastFmUsername ||
+            previous.splitArtists != next.splitArtists ||
+            previous.artistDelimiters != next.artistDelimiters ||
             previous.showRecommendations != next.showRecommendations
         // Metadata/history emissions can arrive during the lookup. Coalesce them into its
         // final reconciliation instead of cancelling the same request and hitting the throttle.
         if (job?.isActive == true && !force && !recommendationSettingsChanged) return
         val refreshRecommendations = rotate || recommendationSettingsChanged ||
             (_feed.value.recommendations.isEmpty() && next.songs.isNotEmpty())
-        if (recommendationSettingsChanged) relatedArtists = emptySet()
+        if (recommendationSettingsChanged) signals = LastFmRecommendationSignals()
         job?.cancel()
         val request = ++generation
         _refreshing.value = true
@@ -97,10 +105,34 @@ internal class HomeFeedStateHolder(
                 if (rotate && (publishedInput.albums.isNotEmpty() || publishedInput.songs.isNotEmpty())) refreshedAt = timestamp
                 // Local results stay available while this optional, bounded request is pending.
                 if (refreshRecommendations && next.showRecommendations && next.lastFmEnabled && next.lastFmKey.isNotBlank()) {
-                    val seed = withContext(Dispatchers.Default) { recommendationSeed(input ?: next) }
-                    val related = if (seed != null) similarArtists(next.lastFmKey, seed) else emptySet()
+                    val seedSong = withContext(Dispatchers.Default) { recommendationSeedSong(input ?: next) }
+                    val seedArtistNames = seedSong?.let { artistNames(it, input ?: next) }
+                        ?.filter { recommendationArtistKey(it) !in UNKNOWN_RECOMMENDATION_ARTISTS }
+                        .orEmpty()
+                    val seedArtist = seedArtistNames.firstOrNull().orEmpty()
+                    val seedTitle = seedSong?.title.orEmpty()
+                    val fetched = when {
+                        seedArtist.isBlank() && next.lastFmUsername.isBlank() -> LastFmRecommendationSignals()
+                        fetchSignals != null -> fetchSignals.invoke(next, seedArtist, seedTitle, seedArtistNames)
+                        else -> if (isDefaultSimilarArtistsLambda) {
+                            LastFmRecommendations.shared.recommendationSignals(
+                                key = next.lastFmKey,
+                                artist = seedArtist,
+                                title = seedTitle,
+                                artistNames = seedArtistNames,
+                                username = next.lastFmUsername,
+                                mode = "SMART"
+                            )
+                        } else {
+                            LastFmRecommendationSignals(
+                                similarArtists = if (seedArtist.isNotBlank()) {
+                                    similarArtists(next.lastFmKey, seedArtist).associateWith { 0.8 }
+                                } else emptyMap()
+                            )
+                        }
+                    }
                     if (request != generation) return@launch
-                    relatedArtists = related
+                    signals = fetched
                     publish(rotateAlbums = false, rotateRecommendations = true)
                 }
             } catch (cancelled: CancellationException) {
@@ -114,15 +146,18 @@ internal class HomeFeedStateHolder(
         }
     }
 
+    private val isDefaultSimilarArtistsLambda: Boolean = similarArtists === DEFAULT_SIMILAR_ARTISTS
+
     fun refresh() { input?.let { update(it, force = true) } }
 
     private fun artistNames(song: Song, input: HomeFeedInput): List<String> =
         ArtistSeparator.splitArtistNames(song.artist, input.artistDelimiters, input.splitArtists)
 
-    private fun recommendationSeed(input: HomeFeedInput): String? =
+    private fun recommendationSeedSong(input: HomeFeedInput): Song? =
         (input.recentlyPlayed.asSequence() + input.songs.asSequence().filter { it.id in input.favoriteIds })
-            .flatMap { artistNames(it, input).asSequence() }
-            .firstOrNull { recommendationArtistKey(it) !in UNKNOWN_ARTISTS }
+            .firstOrNull { song ->
+                artistNames(song, input).any { recommendationArtistKey(it) !in UNKNOWN_RECOMMENDATION_ARTISTS }
+            }
 
     private fun select(input: HomeFeedInput, rotateAlbums: Boolean, rotateRecommendations: Boolean): HomeFeedSnapshot {
         val old = _feed.value
@@ -136,18 +171,56 @@ internal class HomeFeedStateHolder(
         val recentIds = input.recentlyPlayed.mapTo(hashSetOf()) { it.id }
         val seeds = input.recentlyPlayed + input.songs.filter { it.id in input.favoriteIds }
         val seedArtists = seeds.flatMap { artistNames(it, input) }.map(::recommendationArtistKey)
-            .filterNot { it in UNKNOWN_ARTISTS }.toSet()
+            .filterNot { it in UNKNOWN_RECOMMENDATION_ARTISTS }.toSet()
         // An album title alone is not an identity (many unrelated artists release "Greatest Hits").
         val seedAlbums = seeds.mapNotNull { it.albumId.takeIf(String::isNotBlank) }.toSet()
         val namesById = input.songs.associate { song ->
             song.id to artistNames(song, input).map(::recommendationArtistKey).toSet()
         }
-        fun score(song: Song): Int = when {
-            namesById[song.id].orEmpty().any { it in relatedArtists } -> 4
-            namesById[song.id].orEmpty().any { it in seedArtists } -> 3
-            song.albumId.isNotBlank() && song.albumId in seedAlbums -> 2
-            song.id in input.favoriteIds -> 1
-            else -> 0
+        val titleKeysById = input.songs.associate { song ->
+            song.id to recommendationTrackKey(song.title)
+        }
+        val genreKeysById = input.songs.associate { song ->
+            song.id to GenreUtils.splitGenres(song.genre).map(::recommendationGenreMatchKey)
+                .filter { it.isNotEmpty() }.toSet()
+        }
+        val activeSignals = if (input.lastFmEnabled) signals else LastFmRecommendationSignals()
+
+        fun lastFmScore(song: Song): Double {
+            val artists = namesById[song.id].orEmpty()
+            val titleKey = titleKeysById[song.id].orEmpty()
+            val genres = genreKeysById[song.id].orEmpty()
+            var s = 0.0
+            val trackSim = artists.maxOfOrNull { a -> activeSignals.similarTracks[a to titleKey] ?: 0.0 } ?: 0.0
+            val artistSim = artists.maxOfOrNull { a -> activeSignals.similarArtists[a] ?: 0.0 } ?: 0.0
+            val tagTrack = artists.maxOfOrNull { a -> activeSignals.tagTracks[a to titleKey] ?: 0.0 } ?: 0.0
+            val tagArtist = artists.maxOfOrNull { a -> activeSignals.tagArtists[a] ?: 0.0 } ?: 0.0
+            val tagHits = genres.count { it in activeSignals.tagKeys }.coerceAtMost(2)
+            val userTrack = artists.maxOfOrNull { a -> activeSignals.topUserTracks[a to titleKey] ?: 0.0 } ?: 0.0
+            val userArtist = artists.maxOfOrNull { a -> activeSignals.topUserArtists[a] ?: 0.0 } ?: 0.0
+            if (trackSim > 0.0) s += 10.0 + 4.0 * trackSim
+            if (artistSim > 0.0) s += 7.0 + 3.0 * artistSim
+            if (tagTrack > 0.0) s += 5.5 + 2.0 * tagTrack
+            if (tagArtist > 0.0) s += 4.5 + 1.5 * tagArtist
+            if (tagHits > 0) s += tagHits * 2.5
+            if (userTrack > 0.0) s += 4.0 + 2.0 * userTrack
+            if (userArtist > 0.0) s += 2.5 + 1.5 * userArtist
+            return s
+        }
+
+        val lastFmMatchedIds = if (!activeSignals.isEmpty) {
+            input.songs.filter { lastFmScore(it) > 0.0 }.mapTo(hashSetOf()) { it.id }
+        } else emptySet()
+
+        fun score(song: Song): Double {
+            val lfm = lastFmScore(song)
+            if (lfm > 0.0) return 100.0 + lfm
+            return when {
+                namesById[song.id].orEmpty().any { it in seedArtists } -> 3.0
+                song.albumId.isNotBlank() && song.albumId in seedAlbums -> 2.0
+                song.id in input.favoriteIds -> 1.0
+                else -> 0.0
+            }
         }
         // Keep recent songs out while there are unheard alternatives, comparing occurrence-independent IDs.
         val candidates = input.songs.distinctBy { it.id }.filter { it.id !in recentIds }
@@ -157,12 +230,17 @@ internal class HomeFeedStateHolder(
         val keptIds = kept.mapTo(hashSetOf()) { it.id }
         val recommendations = (kept + candidates.filter { it.id !in keptIds }.shuffled(random).sortedByDescending(::score))
             .take(input.recommendedCount.coerceAtLeast(1))
-        return HomeFeedSnapshot(albums, recommendations,
-            input.lastFmEnabled && recommendations.any { namesById[it.id].orEmpty().any { name -> name in relatedArtists } })
+        return HomeFeedSnapshot(
+            albums,
+            recommendations,
+            input.lastFmEnabled && recommendations.any { it.id in lastFmMatchedIds }
+        )
     }
 
     companion object {
         const val FRESHNESS_MS = 6 * 60 * 60_000L
-        private val UNKNOWN_ARTISTS = setOf("", "unknown", "<unknown>", "unknown artist", "various artists")
+        private val DEFAULT_SIMILAR_ARTISTS: suspend (String, String) -> Set<String> = { key, artist ->
+            LastFmRecommendations.shared.similarArtists(key, artist)
+        }
     }
 }

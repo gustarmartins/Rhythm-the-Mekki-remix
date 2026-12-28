@@ -332,13 +332,14 @@ fun HomeScreen(
     val showHomeRecommendations by appSettings.homeShowRecommended.collectAsState()
     val lastFmEnabled by appSettings.lastFmRecommendationsEnabled.collectAsState()
     val lastFmKey by appSettings.lastFmApiKey.collectAsState()
+    val lastFmUsername by appSettings.lastFmUsername.collectAsState()
     val splitArtists by appSettings.artistSeparatorEnabled.collectAsState()
     val artistDelimiters by appSettings.artistSeparatorDelimiters.collectAsState()
     val homeFeedInput = remember(albums, songs, recentlyPlayed, favoriteIds, discoverCount,
-        recommendationCount, showHomeRecommendations, lastFmEnabled, lastFmKey, splitArtists, artistDelimiters) {
+        recommendationCount, showHomeRecommendations, lastFmEnabled, lastFmKey, lastFmUsername, splitArtists, artistDelimiters) {
         chromahub.rhythm.app.features.local.presentation.viewmodel.HomeFeedInput(
             albums, songs, recentlyPlayed, favoriteIds, discoverCount, recommendationCount,
-            showHomeRecommendations, lastFmEnabled, lastFmKey, splitArtists, artistDelimiters
+            showHomeRecommendations, lastFmEnabled, lastFmKey, splitArtists, artistDelimiters, lastFmUsername
         )
     }
     LaunchedEffect(isStreamingMode, homeFeedInput) {

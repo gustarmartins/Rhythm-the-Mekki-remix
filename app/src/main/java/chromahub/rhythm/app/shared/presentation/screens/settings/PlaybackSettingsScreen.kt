@@ -63,10 +63,6 @@ fun PlaybackSettingsScreen(
 
     val replayGain by appSettings.replayGain.collectAsState()
     val skipSilenceEnabled by appSettings.skipSilenceEnabled.collectAsState()
-    val repeatModePersistence by appSettings.repeatModePersistence.collectAsState()
-    val shuffleModePersistence by appSettings.shuffleModePersistence.collectAsState()
-    val continueWithDeviceLibrary by appSettings.continueWithDeviceLibrary.collectAsState()
-    val keepShuffleOnSelection by appSettings.keepShuffleOnSelection.collectAsState()
     val useHoursInTimeFormat by appSettings.useHoursInTimeFormat.collectAsState()
     val showRemainingTime by appSettings.showRemainingTime.collectAsState()
     val gaplessEnabled by appSettings.gaplessPlayback.collectAsState()
@@ -121,32 +117,10 @@ fun PlaybackSettingsScreen(
                 title = context.getString(R.string.settings_playback_persistence),
                 items = listOf(
                     SettingItem(
-                        icon = RhythmIcons.Repeat,
-                        title = context.getString(R.string.settings_remember_repeat_mode),
-                        description = context.getString(R.string.settings_remember_repeat_mode_desc),
-                        toggleState = repeatModePersistence,
-                        onToggleChange = { appSettings.setRepeatModePersistence(it) }
-                    ),
-                    SettingItem(
-                        icon = RhythmIcons.Shuffle,
-                        title = context.getString(R.string.settings_remember_shuffle_mode),
-                        description = context.getString(R.string.settings_remember_shuffle_mode_desc),
-                        toggleState = shuffleModePersistence,
-                        onToggleChange = { appSettings.setShuffleModePersistence(it) }
-                    ),
-                    SettingItem(
-                        icon = MaterialSymbolIcon("shuffle_on", filled = true),
-                        title = context.getString(R.string.settings_keep_shuffle_on_selection),
-                        description = context.getString(R.string.settings_keep_shuffle_on_selection_desc),
-                        toggleState = keepShuffleOnSelection,
-                        onToggleChange = { appSettings.setKeepShuffleOnSelection(it) }
-                    ),
-                    SettingItem(
-                        icon = MaterialSymbolIcon("queue_music", filled = true),
-                        title = context.getString(R.string.settings_continue_with_device_library),
-                        description = context.getString(R.string.settings_continue_with_device_library_desc),
-                        toggleState = continueWithDeviceLibrary,
-                        onToggleChange = { appSettings.setContinueWithDeviceLibrary(it) }
+                        icon = RhythmIcons.Queue,
+                        title = context.getString(R.string.settings_playback_queue_link_title),
+                        description = context.getString(R.string.settings_playback_queue_link_desc),
+                        onClick = { onNavigateTo(SettingsRoutes.QUEUE) }
                     ),
                     SettingItem(
                         icon = MaterialSymbolIcon("stop_circle", filled = true),
