@@ -83,17 +83,24 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
     val contextQueuePrefExplicit by appSettings.contextQueuePrefExplicit.collectAsState()
     val contextQueuePersistenceRaw by appSettings.contextQueuePersistence.collectAsState()
     val continueWithLibrary by appSettings.continueWithDeviceLibrary.collectAsState()
+    val onlineSuggestionsEnabled by appSettings.onlineSuggestionsEnabled.collectAsState()
+    val listenBrainzUsername by appSettings.listenBrainzUsername.collectAsState()
+    val deezerSuggestionsEnabled by appSettings.deezerSuggestionsEnabled.collectAsState()
+    val openStatus by chromahub.rhythm.app.infrastructure.network.OpenMusicRecommendations.shared.lastStatus.collectAsState()
+    var showOpenSourcesDialog by remember { mutableStateOf(false) }
     val lastFmEnabled by appSettings.lastFmRecommendationsEnabled.collectAsState()
     val lastFmKey by appSettings.lastFmApiKey.collectAsState()
     val lastFmUsername by appSettings.lastFmUsername.collectAsState()
     val lastFmStatus by chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared.lastStatus.collectAsState()
     var showLastFmKeyDialog by remember { mutableStateOf(false) }
     val showAlreadyPlayedSongsInQueue = !hidePlayedQueueSongs
+    val deezerActive = chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER && deezerSuggestionsEnabled
+    val openActive = onlineSuggestionsEnabled && (deezerActive || listenBrainzUsername.isNotBlank())
     val lastFmActive = lastFmEnabled && lastFmKey.isNotBlank()
     val effectiveContextQueuePreference = chromahub.rhythm.app.shared.data.model.resolveContextQueuePreference(
         storedPreference = contextQueuePreference,
         explicit = contextQueuePrefExplicit,
-        lastFmActive = lastFmActive
+        lastFmActive = openActive || lastFmActive
     )
     val mixEnabled = autoAddToQueue || continueWithLibrary
     val showQueueDialog by appSettings.showQueueDialog.collectAsState()
@@ -258,6 +265,35 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                             enabled = mixEnabled
                         )
                     )
+                    add(SettingItem(
+                        MaterialSymbolIcon("auto_awesome"),
+                        context.getString(R.string.settings_open_recommendations),
+                        buildString {
+                            append(context.getString(R.string.settings_open_recommendations_desc))
+                            if (openActive && !openStatus.isNullOrBlank()) {
+                                append("\n")
+                                append(openStatus)
+                            }
+                        },
+                        toggleState = onlineSuggestionsEnabled,
+                        onToggleChange = { enabled ->
+                            appSettings.setOnlineSuggestionsEnabled(enabled)
+                        }
+                    ))
+                    add(SettingItem(
+                        MaterialSymbolIcon("hub"),
+                        context.getString(R.string.settings_open_recommendations_setup),
+                        when {
+                            !deezerActive && listenBrainzUsername.isBlank() ->
+                                context.getString(R.string.settings_open_recommendations_setup_none)
+                            listenBrainzUsername.isNotBlank() && deezerActive ->
+                                context.getString(R.string.settings_open_recommendations_setup_both, listenBrainzUsername)
+                            listenBrainzUsername.isNotBlank() ->
+                                context.getString(R.string.settings_open_recommendations_setup_lb, listenBrainzUsername)
+                            else -> context.getString(R.string.settings_open_recommendations_setup_deezer)
+                        },
+                        onClick = { showOpenSourcesDialog = true }
+                    ))
                     add(SettingItem(
                         MaterialSymbolIcon("explore"),
                         context.getString(R.string.settings_lastfm_recommendations),
@@ -427,6 +463,110 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
 
             item(key = "queue_bottom_spacer") { Spacer(modifier = Modifier.height(100.dp)) }
         }
+    }
+
+    if (showOpenSourcesDialog) {
+        var editedLbUser by remember { mutableStateOf(listenBrainzUsername) }
+        var editedUseDeezer by remember { mutableStateOf(deezerSuggestionsEnabled) }
+        var testing by remember { mutableStateOf(false) }
+        var testFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+        val scope = rememberCoroutineScope()
+        AlertDialog(
+            onDismissRequest = { showOpenSourcesDialog = false },
+            title = { Text(stringResource(R.string.settings_open_recommendations_setup)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.settings_open_recommendations_dialog_desc))
+                    OutlinedTextField(
+                        value = editedLbUser,
+                        onValueChange = {
+                            editedLbUser = it
+                            testFeedback = null
+                        },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.settings_listenbrainz_username)) },
+                        supportingText = { Text(stringResource(R.string.settings_listenbrainz_username_hint)) }
+                    )
+                    if (chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    stringResource(R.string.settings_deezer_suggestions),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    stringResource(R.string.settings_deezer_suggestions_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TunerAnimatedSwitch(
+                                checked = editedUseDeezer,
+                                onCheckedChange = {
+                                    editedUseDeezer = it
+                                    testFeedback = null
+                                }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !testing && (editedLbUser.isNotBlank() || (chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER && editedUseDeezer)),
+                            onClick = {
+                                testing = true
+                                testFeedback = null
+                                scope.launch {
+                                    val result = chromahub.rhythm.app.infrastructure.network.OpenMusicRecommendations.shared
+                                        .verify(editedLbUser, chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER && editedUseDeezer)
+                                    testing = false
+                                    testFeedback = result.fold(
+                                        onSuccess = { true to it },
+                                        onFailure = { false to (it.message ?: "Connection failed") }
+                                    )
+                                }
+                            }
+                        ) {
+                            Text(stringResource(if (testing) R.string.settings_open_testing else R.string.settings_lastfm_test_connection))
+                        }
+                        TextButton(onClick = {
+                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://listenbrainz.org/settings/music-services/details/")))
+                        }) { Text(stringResource(R.string.settings_listenbrainz_import)) }
+                    }
+                    testFeedback?.let { (ok, message) ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lbChanged = editedLbUser.trim().removePrefix("@")
+                    appSettings.setListenBrainzUsername(lbChanged)
+                    appSettings.setDeezerSuggestionsEnabled(editedUseDeezer)
+                    if (!onlineSuggestionsEnabled && (lbChanged.isNotBlank() || editedUseDeezer)) {
+                        appSettings.setOnlineSuggestionsEnabled(true)
+                    }
+                    showOpenSourcesDialog = false
+                }) { Text(stringResource(R.string.ui_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenSourcesDialog = false }) {
+                    Text(stringResource(R.string.ui_cancel))
+                }
+            }
+        )
     }
 
     if (showLastFmKeyDialog) {

@@ -330,16 +330,22 @@ fun HomeScreen(
     val discoverCount by appSettings.homeDiscoverItemCount.collectAsState()
     val recommendationCount by appSettings.homeRecommendedCount.collectAsState()
     val showHomeRecommendations by appSettings.homeShowRecommended.collectAsState()
+    val onlineSuggestionsEnabled by appSettings.onlineSuggestionsEnabled.collectAsState()
+    val listenBrainzUsername by appSettings.listenBrainzUsername.collectAsState()
+    val deezerSuggestionsEnabled by appSettings.deezerSuggestionsEnabled.collectAsState()
     val lastFmEnabled by appSettings.lastFmRecommendationsEnabled.collectAsState()
     val lastFmKey by appSettings.lastFmApiKey.collectAsState()
     val lastFmUsername by appSettings.lastFmUsername.collectAsState()
     val splitArtists by appSettings.artistSeparatorEnabled.collectAsState()
     val artistDelimiters by appSettings.artistSeparatorDelimiters.collectAsState()
     val homeFeedInput = remember(albums, songs, recentlyPlayed, favoriteIds, discoverCount,
-        recommendationCount, showHomeRecommendations, lastFmEnabled, lastFmKey, lastFmUsername, splitArtists, artistDelimiters) {
+        recommendationCount, showHomeRecommendations, lastFmEnabled, lastFmKey, lastFmUsername,
+        onlineSuggestionsEnabled, listenBrainzUsername, deezerSuggestionsEnabled, splitArtists, artistDelimiters) {
         chromahub.rhythm.app.features.local.presentation.viewmodel.HomeFeedInput(
             albums, songs, recentlyPlayed, favoriteIds, discoverCount, recommendationCount,
-            showHomeRecommendations, lastFmEnabled, lastFmKey, splitArtists, artistDelimiters, lastFmUsername
+            showHomeRecommendations, lastFmEnabled, lastFmKey, splitArtists, artistDelimiters,
+            lastFmUsername, onlineSuggestionsEnabled, listenBrainzUsername,
+            chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER && deezerSuggestionsEnabled
         )
     }
     LaunchedEffect(isStreamingMode, homeFeedInput) {

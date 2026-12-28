@@ -515,6 +515,9 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_CONTEXT_QUEUE_PREFERENCE = "context_queue_preference" // SMART | ARTIST_FIRST | GENRE_FIRST | RANDOM
         private const val KEY_CONTEXT_QUEUE_PREF_EXPLICIT = "context_queue_pref_explicit"
         private const val KEY_CONTEXT_QUEUE_PERSISTENCE = "context_queue_persistence" // EPHEMERAL | PERSISTENT
+        private const val KEY_ONLINE_SUGGESTIONS_ENABLED = "online_suggestions_enabled"
+        private const val KEY_LISTENBRAINZ_USERNAME = "listenbrainz_username"
+        private const val KEY_DEEZER_SUGGESTIONS_ENABLED = "deezer_suggestions_enabled"
         private const val KEY_LASTFM_USERNAME = "lastfm_username"
         private const val KEY_CONTEXT_QUEUE_SIZE = "context_queue_size" // default number of contextual tracks to build
         private const val KEY_HIDE_PLAYED_SONGS_IN_QUEUE = "hide_played_songs_in_queue"
@@ -1494,6 +1497,17 @@ class AppSettings private constructor(context: Context) {
         prefs.edit { putStringSet("library_cycle_played_ids", copy) }
     }
 
+    private val _onlineSuggestionsEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_ONLINE_SUGGESTIONS_ENABLED, prefs.getBoolean("lastfm_recommendations_enabled", false))
+    )
+    val onlineSuggestionsEnabled: StateFlow<Boolean> = _onlineSuggestionsEnabled.asStateFlow()
+
+    private val _listenBrainzUsername = MutableStateFlow(prefs.getString(KEY_LISTENBRAINZ_USERNAME, "").orEmpty())
+    val listenBrainzUsername: StateFlow<String> = _listenBrainzUsername.asStateFlow()
+
+    private val _deezerSuggestionsEnabled = MutableStateFlow(prefs.getBoolean(KEY_DEEZER_SUGGESTIONS_ENABLED, true))
+    val deezerSuggestionsEnabled: StateFlow<Boolean> = _deezerSuggestionsEnabled.asStateFlow()
+
     private val _lastFmRecommendationsEnabled = MutableStateFlow(prefs.getBoolean("lastfm_recommendations_enabled", false))
     val lastFmRecommendationsEnabled: StateFlow<Boolean> = _lastFmRecommendationsEnabled.asStateFlow()
     private val _lastFmApiKey = MutableStateFlow(prefs.getString("lastfm_api_key", "").orEmpty())
@@ -1504,16 +1518,42 @@ class AppSettings private constructor(context: Context) {
     val isLastFmActive: Boolean
         get() = _lastFmRecommendationsEnabled.value && _lastFmApiKey.value.isNotBlank()
 
+    val isDeezerRecommendationsActive: Boolean
+        get() = BuildConfig.ENABLE_DEEZER && _onlineSuggestionsEnabled.value && _deezerSuggestionsEnabled.value
+
+    val isOpenRecommendationsActive: Boolean
+        get() = _onlineSuggestionsEnabled.value &&
+            (isDeezerRecommendationsActive || _listenBrainzUsername.value.isNotBlank())
+
+    val isAnyRecommendationsActive: Boolean
+        get() = isOpenRecommendationsActive || isLastFmActive
+
     /**
      * Resolves the effective automatic mix mode. Without a saved choice, SMART is used while
-     * Last.fm is active and RANDOM otherwise. A saved choice is always honored.
+     * online suggestions (ListenBrainz/Deezer/Last.fm) are active and RANDOM otherwise.
      */
     val effectiveContextQueuePreference: String
         get() = resolveContextQueuePreference(
             storedPreference = _contextQueuePreference.value,
             explicit = _contextQueuePrefExplicit.value,
-            lastFmActive = isLastFmActive
+            lastFmActive = isAnyRecommendationsActive
         )
+
+    fun setOnlineSuggestionsEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_ONLINE_SUGGESTIONS_ENABLED, enabled) }
+        _onlineSuggestionsEnabled.value = enabled
+    }
+
+    fun setListenBrainzUsername(username: String) {
+        val value = username.trim().removePrefix("@")
+        prefs.edit { putString(KEY_LISTENBRAINZ_USERNAME, value) }
+        _listenBrainzUsername.value = value
+    }
+
+    fun setDeezerSuggestionsEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_DEEZER_SUGGESTIONS_ENABLED, enabled) }
+        _deezerSuggestionsEnabled.value = enabled
+    }
 
     fun setLastFmRecommendationsEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("lastfm_recommendations_enabled", enabled) }

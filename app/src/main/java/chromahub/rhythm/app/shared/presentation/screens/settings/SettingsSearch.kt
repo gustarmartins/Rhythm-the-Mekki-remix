@@ -414,7 +414,7 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             id = "queue_settings",
             title = context.getString(R.string.settings_queue_title),
             description = context.getString(R.string.settings_queue_desc),
-            keywords = listOf("queue", "shuffle", "repeat", "auto queue", "autoplay", "recommendations", "last.fm", "playlist", "clear", "remember"),
+            keywords = listOf("queue", "shuffle", "repeat", "auto queue", "autoplay", "recommendations", "listenbrainz", "deezer", "last.fm", "playlist", "clear", "remember"),
             icon = RhythmIcons.Queue,
             route = SettingsRoutes.QUEUE,
             parentScreen = context.getString(R.string.settings_section_queue_playback)
@@ -2130,6 +2130,24 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             route = SettingsRoutes.QUEUE,
             parentScreen = context.getString(R.string.settings_queue_title),
             settingKey = "continueWithDeviceLibrary"
+        ))
+        add(SearchableSettingItem(
+            id = "queue_open_recommendations",
+            title = context.getString(R.string.settings_open_recommendations),
+            description = context.getString(R.string.settings_open_recommendations_desc),
+            keywords = listOf("listenbrainz", "deezer", "free", "open source", "recommendations", "similar", "radio", "no api key", "scrobble"),
+            icon = MaterialSymbolIcon("auto_awesome"),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title)
+        ))
+        add(SearchableSettingItem(
+            id = "queue_open_recommendations_setup",
+            title = context.getString(R.string.settings_open_recommendations_setup),
+            description = context.getString(R.string.settings_open_recommendations_dialog_desc),
+            keywords = listOf("listenbrainz", "deezer", "username", "import", "last.fm", "radio", "test connection"),
+            icon = MaterialSymbolIcon("hub"),
+            route = SettingsRoutes.QUEUE,
+            parentScreen = context.getString(R.string.settings_queue_title)
         ))
         add(SearchableSettingItem(
             id = "queue_lastfm_recommendations",

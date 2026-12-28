@@ -5640,7 +5640,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun shouldDeferTailToLastFmContinuation(): Boolean =
         appSettings.continueWithDeviceLibrary.value &&
-            appSettings.isLastFmActive &&
+            appSettings.isAnyRecommendationsActive &&
             appSettings.effectiveContextQueuePreference != "RANDOM"
 
     private fun persistContextualQueueIfRequested(queue: List<Song>): List<Song> {

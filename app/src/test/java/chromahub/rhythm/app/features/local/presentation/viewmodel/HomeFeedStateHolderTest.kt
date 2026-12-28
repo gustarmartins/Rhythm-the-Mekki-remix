@@ -241,4 +241,38 @@ class HomeFeedStateHolderTest {
         assertTrue(holder.feed.value.usesLastFm)
         assertEquals(listOf("simTrack", "userHit", "tagHit"), holder.feed.value.recommendations.map { it.id })
     }
+
+    @Test fun openSuggestionsWorkWithoutAnyLastFmApiKey() = runBlocking {
+        val songs = listOf(
+            song("recent", "JENNIE").copy(title = "Power Trip", genre = "Pop"),
+            song("radioHit", "NewJeans").copy(title = "Super Shy", genre = "K-Pop"),
+            song("unrelated", "Laura Branigan").copy(title = "Power of Love", genre = "80s Pop")
+        )
+        val holder = HomeFeedStateHolder(
+            scope = this,
+            now = { 1000 },
+            random = Random(11),
+            fetchSignals = { _, artist, _, _ ->
+                assertEquals("JENNIE", artist)
+                LastFmRecommendationSignals(
+                    similarTracks = mapOf(("newjeans" to "super shy") to 0.95)
+                )
+            }
+        )
+        holder.update(
+            input().copy(
+                songs = songs,
+                recentlyPlayed = listOf(songs.first()),
+                recommendedCount = 2,
+                lastFmEnabled = false,
+                lastFmKey = "",
+                openSuggestionsEnabled = true,
+                deezerSuggestionsEnabled = true,
+                listenBrainzUsername = "mekki"
+            )
+        )
+        holder.awaitFeed()
+        assertTrue(holder.feed.value.usesLastFm)
+        assertEquals("radioHit", holder.feed.value.recommendations.first().id)
+    }
 }

@@ -4,7 +4,9 @@ package chromahub.rhythm.app.features.local.presentation.viewmodel
 import android.os.SystemClock
 import chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals
 import chromahub.rhythm.app.infrastructure.network.LastFmRecommendations
+import chromahub.rhythm.app.infrastructure.network.OpenMusicRecommendations
 import chromahub.rhythm.app.infrastructure.network.UNKNOWN_RECOMMENDATION_ARTISTS
+import chromahub.rhythm.app.infrastructure.network.mergeRecommendationSignals
 import chromahub.rhythm.app.infrastructure.network.recommendationArtistKey
 import chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey
 import chromahub.rhythm.app.infrastructure.network.recommendationTrackKey
@@ -34,7 +36,10 @@ internal data class HomeFeedInput(
     val lastFmKey: String,
     val splitArtists: Boolean,
     val artistDelimiters: String,
-    val lastFmUsername: String = ""
+    val lastFmUsername: String = "",
+    val openSuggestionsEnabled: Boolean = false,
+    val listenBrainzUsername: String = "",
+    val deezerSuggestionsEnabled: Boolean = true
 )
 
 internal data class HomeFeedSnapshot(
@@ -72,6 +77,9 @@ internal class HomeFeedStateHolder(
             previous.lastFmEnabled != next.lastFmEnabled ||
             previous.lastFmKey != next.lastFmKey ||
             previous.lastFmUsername != next.lastFmUsername ||
+            previous.openSuggestionsEnabled != next.openSuggestionsEnabled ||
+            previous.listenBrainzUsername != next.listenBrainzUsername ||
+            previous.deezerSuggestionsEnabled != next.deezerSuggestionsEnabled ||
             previous.splitArtists != next.splitArtists ||
             previous.artistDelimiters != next.artistDelimiters ||
             previous.showRecommendations != next.showRecommendations
@@ -104,25 +112,43 @@ internal class HomeFeedStateHolder(
                 val publishedInput = input ?: next
                 if (rotate && (publishedInput.albums.isNotEmpty() || publishedInput.songs.isNotEmpty())) refreshedAt = timestamp
                 // Local results stay available while this optional, bounded request is pending.
-                if (refreshRecommendations && next.showRecommendations && next.lastFmEnabled && next.lastFmKey.isNotBlank()) {
+                val openActive = next.openSuggestionsEnabled && (next.deezerSuggestionsEnabled || next.listenBrainzUsername.isNotBlank())
+                val lastFmActive = next.lastFmEnabled && next.lastFmKey.isNotBlank()
+                if (refreshRecommendations && next.showRecommendations && (openActive || lastFmActive)) {
                     val seedSong = withContext(Dispatchers.Default) { recommendationSeedSong(input ?: next) }
                     val seedArtistNames = seedSong?.let { artistNames(it, input ?: next) }
                         ?.filter { recommendationArtistKey(it) !in UNKNOWN_RECOMMENDATION_ARTISTS }
                         .orEmpty()
                     val seedArtist = seedArtistNames.firstOrNull().orEmpty()
                     val seedTitle = seedSong?.title.orEmpty()
+                    val hasSeed = seedArtist.isNotBlank() ||
+                        next.listenBrainzUsername.isNotBlank() ||
+                        next.lastFmUsername.isNotBlank()
                     val fetched = when {
-                        seedArtist.isBlank() && next.lastFmUsername.isBlank() -> LastFmRecommendationSignals()
+                        !hasSeed -> LastFmRecommendationSignals()
                         fetchSignals != null -> fetchSignals.invoke(next, seedArtist, seedTitle, seedArtistNames)
                         else -> if (isDefaultSimilarArtistsLambda) {
-                            LastFmRecommendations.shared.recommendationSignals(
-                                key = next.lastFmKey,
-                                artist = seedArtist,
-                                title = seedTitle,
-                                artistNames = seedArtistNames,
-                                username = next.lastFmUsername,
-                                mode = "SMART"
-                            )
+                            val openSignals = if (openActive) {
+                                OpenMusicRecommendations.shared.recommendationSignals(
+                                    artist = seedArtist,
+                                    title = seedTitle,
+                                    artistNames = seedArtistNames,
+                                    listenBrainzUsername = next.listenBrainzUsername,
+                                    useDeezer = next.deezerSuggestionsEnabled,
+                                    mode = "SMART"
+                                )
+                            } else null
+                            val lfmSignals = if (lastFmActive) {
+                                LastFmRecommendations.shared.recommendationSignals(
+                                    key = next.lastFmKey,
+                                    artist = seedArtist,
+                                    title = seedTitle,
+                                    artistNames = seedArtistNames,
+                                    username = next.lastFmUsername,
+                                    mode = "SMART"
+                                )
+                            } else null
+                            mergeRecommendationSignals(openSignals, lfmSignals)
                         } else {
                             LastFmRecommendationSignals(
                                 similarArtists = if (seedArtist.isNotBlank()) {
@@ -184,7 +210,8 @@ internal class HomeFeedStateHolder(
             song.id to GenreUtils.splitGenres(song.genre).map(::recommendationGenreMatchKey)
                 .filter { it.isNotEmpty() }.toSet()
         }
-        val activeSignals = if (input.lastFmEnabled) signals else LastFmRecommendationSignals()
+        val onlineEnabled = input.openSuggestionsEnabled || input.lastFmEnabled
+        val activeSignals = if (onlineEnabled) signals else LastFmRecommendationSignals()
 
         fun lastFmScore(song: Song): Double {
             val artists = namesById[song.id].orEmpty()
@@ -233,7 +260,7 @@ internal class HomeFeedStateHolder(
         return HomeFeedSnapshot(
             albums,
             recommendations,
-            input.lastFmEnabled && recommendations.any { it.id in lastFmMatchedIds }
+            onlineEnabled && recommendations.any { it.id in lastFmMatchedIds }
         )
     }
 

@@ -2894,6 +2894,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             try {
                 val rows = playableDeviceLibrary()
                 val mixMode = appSettings.effectiveContextQueuePreference
+                val useOpen = appSettings.isOpenRecommendationsActive && mixMode != "RANDOM"
                 val useLastFm = appSettings.isLastFmActive && mixMode != "RANDOM"
                 val splitEnabled = appSettings.artistSeparatorEnabled.value
                 val splitDelimiters = appSettings.artistSeparatorDelimiters.value
@@ -2921,7 +2922,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     .filter { it.isNotEmpty() }
                     .toSet()
 
-                val signals = if (useLastFm) {
+                val openSignals = if (useOpen) {
+                    chromahub.rhythm.app.infrastructure.network.OpenMusicRecommendations.shared.recommendationSignals(
+                        artist = seedArtistRaw,
+                        title = seedTitleRaw,
+                        artistNames = seedArtistsSplit,
+                        listenBrainzUsername = appSettings.listenBrainzUsername.value,
+                        useDeezer = appSettings.isDeezerRecommendationsActive,
+                        mode = mixMode
+                    )
+                } else null
+                val lastFmSignals = if (useLastFm) {
                     chromahub.rhythm.app.infrastructure.network.LastFmRecommendations.shared.recommendationSignals(
                         key = appSettings.lastFmApiKey.value,
                         artist = seedArtistRaw,
@@ -2931,6 +2942,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         mode = mixMode
                     )
                 } else null
+                val signals = chromahub.rhythm.app.infrastructure.network.mergeRecommendationSignals(
+                    openSignals, lastFmSignals
+                ).takeUnless { it.isEmpty }
 
                 val radioMode = mixMode != "RANDOM"
                 // Scoring the whole library is heavy; the main thread also times the lyrics.
@@ -3088,7 +3102,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 libraryContinuationActive = true
                 Log.i(
                     TAG,
-                    "Library continuation appended ${additions.size} tracks (mode=$mixMode, lastFm=$useLastFm, matched=${scored.scores.size}, bridges=${scored.bridgeIds.size}, newCycle=${plan.startsNewCycle})"
+                    "Library continuation appended ${additions.size} tracks (mode=$mixMode, open=$useOpen, deezer=${appSettings.isDeezerRecommendationsActive}, lastFm=$useLastFm, matched=${scored.scores.size}, bridges=${scored.bridgeIds.size}, newCycle=${plan.startsNewCycle})"
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (e: Exception) { Log.e(TAG, "Unable to continue from device library; preserving queue", e) }
