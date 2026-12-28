@@ -5668,14 +5668,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.isNotEmpty() }.toSet()
         val splitEnabled = appSettings.artistSeparatorEnabled.value
         val splitDelimiters = appSettings.artistSeparatorDelimiters.value
-        val seedArtists = ArtistSeparator.splitArtistNames(seed.artist, splitDelimiters, splitEnabled)
+        val seedArtists = chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(seed.artist, splitDelimiters, splitEnabled)
             .ifEmpty { listOf(seed.artist).filter { it.isNotBlank() } }
             .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
             .filterNot { it in chromahub.rhythm.app.infrastructure.network.UNKNOWN_RECOMMENDATION_ARTISTS }
             .toSet()
         val preferred = when (pref) {
             "ARTIST_FIRST" -> library.filter { other ->
-                ArtistSeparator.splitArtistNames(other.artist, splitDelimiters, splitEnabled)
+                chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(other.artist, splitDelimiters, splitEnabled)
                     .any { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) in seedArtists }
             }
             "GENRE_FIRST", "SMART" -> library.filter { other ->
