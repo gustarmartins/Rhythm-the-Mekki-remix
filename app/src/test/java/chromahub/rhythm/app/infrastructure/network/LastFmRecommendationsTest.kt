@@ -192,6 +192,45 @@ class LastFmRecommendationsTest {
         assertEquals(2, userCalls)
     }
 
+    @Test fun slowConnectionKeepsLookupsThatAlreadyArrived() = runBlocking {
+        val recommendations = LastFmRecommendations(object : FakeLastFmApi() {
+            override suspend fun similarTracks(key: String, artist: String, track: String) = parsed(
+                """{"similartracks":{"track":[{"name":"Next","artist":{"name":"Near"},"match":0.8}]}}""")
+            override suspend fun similarArtists(key: String, artist: String) = parsed(
+                """{"similarartists":{"artist":[{"name":"Near","match":0.9}]}}""")
+            override suspend fun trackTopTags(key: String, artist: String, track: String): JsonObject =
+                kotlinx.coroutines.awaitCancellation()
+        }, now = { 0L }, pause = {}, budgetMs = 200L)
+        val signals = recommendations.recommendationSignals("key", "Seed", "Song", username = "someone")
+        assertEquals(0.8, signals.similarTracks["near" to "next"] ?: 0.0, 0.001)
+        assertEquals(0.9, signals.similarArtists["near"] ?: 0.0, 0.001)
+        assertTrue(recommendations.lastStatus.value!!.startsWith("Active"))
+    }
+
+    @Test fun currentSongIsLookedUpBeforePersonalTaste() = runBlocking {
+        val order = mutableListOf<String>()
+        LastFmRecommendations(object : FakeLastFmApi() {
+            override suspend fun similarTracks(key: String, artist: String, track: String) =
+                JsonObject().also { order += "song" }
+            override suspend fun userTopArtists(key: String, user: String, period: String) =
+                JsonObject().also { order += "taste" }
+        }, now = { 0L }, pause = {}).recommendationSignals("key", "Seed", "Song", username = "someone")
+        assertEquals("song", order.first())
+        assertTrue("taste" in order)
+    }
+
+    @Test fun droppedConnectionIsNotRememberedAsNoMatches() = runBlocking {
+        var calls = 0
+        val recommendations = LastFmRecommendations(object : FakeLastFmApi() {
+            override suspend fun similarTracks(key: String, artist: String, track: String): JsonObject {
+                if (++calls == 1) throw java.io.IOException("offline")
+                return parsed("""{"similartracks":{"track":[{"name":"Next","artist":{"name":"Near"},"match":0.8}]}}""")
+            }
+        }, now = { 0L }, pause = {})
+        assertTrue(recommendations.recommendationSignals("key", "Seed", "Song").similarTracks.isEmpty())
+        assertEquals(1, recommendations.recommendationSignals("key", "Seed", "Song").similarTracks.size)
+    }
+
     @Test fun verifyCredentialsNeverExposesKeyInErrorsOrSuccess() = runBlocking {
         val failing = LastFmRecommendations(object : FakeLastFmApi() {
             override suspend fun userTopArtists(key: String, user: String, period: String) =

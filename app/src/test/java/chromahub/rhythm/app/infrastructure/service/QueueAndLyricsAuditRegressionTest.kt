@@ -115,6 +115,24 @@ class QueueAndLyricsAuditRegressionTest {
     }
 
     @Test
+    fun mixChosenBeforeLastFmRadioExistedIsNotReplaced() {
+        val context = RuntimeEnvironment.getApplication()
+        // A fresh instance reads saved values the way the app does after an update.
+        fun reload() = AppSettings::class.java.getDeclaredConstructor(android.content.Context::class.java)
+            .apply { isAccessible = true }.newInstance(context)
+        val prefs = reload().prefs
+        prefs.edit().putString("lastfm_api_key", "key").putBoolean("lastfm_recommendations_enabled", true)
+            .remove("context_queue_pref_explicit").remove("context_queue_preference").commit()
+        assertEquals("SMART", reload().effectiveContextQueuePreference)
+        for (choice in listOf("RANDOM", "GENRE_FIRST")) {
+            prefs.edit().putString("context_queue_preference", choice).commit()
+            assertEquals(choice, reload().effectiveContextQueuePreference)
+        }
+        prefs.edit().remove("lastfm_api_key").remove("lastfm_recommendations_enabled")
+            .remove("context_queue_preference").commit()
+    }
+
+    @Test
     fun defaultBluetoothLyricsProfileRetainsGlobalOffsetWhenNoDeviceIsConnected() {
         val context = RuntimeEnvironment.getApplication()
         val settings = AppSettings.getInstance(context)

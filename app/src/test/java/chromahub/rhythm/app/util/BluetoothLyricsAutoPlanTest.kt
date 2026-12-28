@@ -65,6 +65,25 @@ class BluetoothLyricsAutoPlanTest {
         assertEquals(listOf("sung", "", "again"), cues.map { it.text })
     }
 
+    /** One romanized line covers two original lines; online and local files often split differently. */
+    @Test fun romanizedLineStaysForEveryOriginalLineItCovers() {
+        val times = longArrayOf(0, 2_700, 6_000, 9_000, 12_000, 30_000)
+        val originals = listOf("一", "二", "三", "四", " ", "五")
+        val cues = BluetoothLyricsAutoPlan.build(times, listOf("ichi ni", "", "san shi", "san shi", "", ""),
+            originals = originals).cues
+        assertEquals(listOf(0L to "ichi ni", 6_000L to "san shi", 12_000L to "", 30_000L to ""),
+            cues.map { it.atMs to it.text })
+        assertEquals(listOf(0, 2, 4, 5), cues.map { it.lineIndex })
+    }
+
+    @Test fun repeatedLyricAndLongUncoveredPartAreNotTreatedAsCovered() {
+        val repeated = BluetoothLyricsAutoPlan.build(longArrayOf(0, 3_000), listOf("la", "la"), originals = listOf("ラ", "ラ"))
+        assertEquals(2, repeated.cues.size)
+        val stale = BluetoothLyricsAutoPlan.build(longArrayOf(0, 5_000, 11_000), listOf("ichi", "", ""),
+            originals = listOf("一", "二", "三"))
+        assertEquals(listOf("ichi", ""), stale.cues.map { it.text })
+    }
+
     @Test fun flashingLinesAreJoinedWhenBothFit() {
         assertEquals("go now / then stop", plan(0L to "go now", 400L to "then stop", 3_000L to "later").cues[0].text)
     }

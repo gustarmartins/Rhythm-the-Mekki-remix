@@ -504,10 +504,9 @@ fun QueueSettingsScreen(onBackClick: () -> Unit) {
                     val hasKey = editedKey.trim().isNotBlank()
                     appSettings.setLastFmApiKey(editedKey)
                     appSettings.setLastFmUsername(editedUsername)
-                    appSettings.setLastFmRecommendationsEnabled(hasKey)
-                    if (hasKey && !contextQueuePrefExplicit) {
-                        appSettings.setContextQueuePreference("SMART")
-                    }
+                    // Adding the first key turns suggestions on. Later edits keep the owner's switch.
+                    if (!hasKey) appSettings.setLastFmRecommendationsEnabled(false)
+                    else if (lastFmKey.isBlank()) appSettings.setLastFmRecommendationsEnabled(true)
                     showLastFmKeyDialog = false
                 }) { Text(stringResource(R.string.ui_save)) }
             },

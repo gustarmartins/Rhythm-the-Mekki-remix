@@ -66,6 +66,7 @@ class BluetoothLyricsAutoPlan private constructor(val cues: List<Cue>) {
         private const val MAX_EARLY_MS = 250L
         private const val LAST_LINE_MS = 3_000L
         private const val SLOW_SINGING_CHARS_PER_SECOND = 8L
+        private const val MAX_COVER_MS = 10_000L
         private const val JOINER = " / "
         private val whitespace = Regex("\\s+")
         private val marks = Regex("\\p{Mn}+")
@@ -92,31 +93,54 @@ class BluetoothLyricsAutoPlan private constructor(val cues: List<Cue>) {
             wordStarts: List<LongArray?> = emptyList(),
             panelDigits: Int = DEFAULT_PANEL_DIGITS,
             scrolls: Boolean = true,
-            speed: Float = 1f
+            speed: Float = 1f,
+            originals: List<String> = texts
         ): BluetoothLyricsAutoPlan {
             // The display and the reader work in real time, so plan there and convert back.
             if (speed > 0f && speed != 1f) {
                 fun LongArray.toRealTime() = LongArray(size) { (this[it] / speed).toLong() }
                 val real = build(timestamps.toRealTime(), texts, wordStarts.map { it?.toRealTime() },
-                    panelDigits, scrolls)
+                    panelDigits, scrolls, originals = originals)
                 return BluetoothLyricsAutoPlan(
                     real.cues.map { it.copy(atMs = ceil(it.atMs * speed.toDouble()).toLong()) })
             }
             val capacity = coercePanelDigits(panelDigits) * width('0')
             val ideal = mutableListOf<Cue>()
-            for (index in 0 until minOf(timestamps.size, texts.size)) {
-                val start = timestamps[index]
-                val duration = ((timestamps.getOrNull(index + 1) ?: (start + LAST_LINE_MS)) - start)
+            val lines = displayLines(timestamps, texts, originals)
+            lines.forEachIndexed { position, line ->
+                val index = line.lineIndex
+                val start = line.atMs
+                val duration = ((lines.getOrNull(position + 1)?.atMs ?: (start + LAST_LINE_MS)) - start)
                     .coerceAtLeast(1L)
-                val text = texts[index].trim().replace(whitespace, " ")
+                val text = line.text
                 if (text.isEmpty()) {
                     ideal += Cue(start, "", index)
-                    continue
+                    return@forEachIndexed
                 }
                 ideal += pieces(text, start, duration, wordStarts.getOrNull(index), capacity, scrolls)
                     .map { (at, piece) -> Cue(at, piece, index) }
             }
             return BluetoothLyricsAutoPlan(space(joinFast(ideal, capacity)))
+        }
+
+        /**
+         * Romaji or a translation often covers several original lines with one. Keep it up for the
+         * lines it covers, instead of clearing or repeating it. A real gap still clears.
+         */
+        private fun displayLines(timestamps: LongArray, texts: List<String>, originals: List<String>): List<Cue> {
+            val lines = mutableListOf<Cue>()
+            for (index in 0 until minOf(timestamps.size, texts.size)) {
+                val text = texts[index].trim().replace(whitespace, " ")
+                val last = lines.lastOrNull()
+                if (last != null && last.text.isNotEmpty() && timestamps[index] - last.atMs <= MAX_COVER_MS) {
+                    val original = originals.getOrNull(index).orEmpty().trim()
+                    val covered = original.isNotEmpty() &&
+                        original != originals.getOrNull(last.lineIndex).orEmpty().trim()
+                    if (covered && (text.isEmpty() || text == last.text)) continue
+                }
+                lines += Cue(timestamps[index], text, index)
+            }
+            return lines
         }
 
         private fun pieces(

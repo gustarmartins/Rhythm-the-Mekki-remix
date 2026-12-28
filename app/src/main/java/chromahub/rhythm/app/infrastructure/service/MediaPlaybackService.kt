@@ -2932,6 +2932,46 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     )
                 } else null
 
+                val radioMode = mixMode != "RANDOM"
+                // Scoring the whole library is heavy; the main thread also times the lyrics.
+                val (scored, artistKeysById) = withContext(Dispatchers.Default) {
+                    val songMetas = if (radioMode) rows.map { row ->
+                        val artistNames = chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(
+                            artistName = row.artist,
+                            delimiters = splitDelimiters,
+                            enabled = splitEnabled
+                        ).ifEmpty { listOf(row.artist).filter { it.isNotBlank() } }
+                        val artistKeys = artistNames
+                            .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
+                            .filter { it.isNotEmpty() }
+                            .toSet()
+                        val primaryKey = artistKeys.firstOrNull().orEmpty()
+                        val genreKeys = chromahub.rhythm.app.util.GenreUtils.splitGenres(row.genre)
+                            .map { chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) }
+                            .filter { it.isNotEmpty() }
+                            .toSet()
+                        LibrarySongMeta(
+                            id = row.id,
+                            primaryArtistKey = primaryKey,
+                            artistKeys = artistKeys,
+                            titleKey = chromahub.rhythm.app.infrastructure.network.recommendationTrackKey(row.title),
+                            genreKeys = genreKeys
+                        )
+                    } else emptyList()
+                    val scores = if (radioMode) {
+                        scoreLibraryCandidates(
+                            candidates = songMetas,
+                            seedArtistKeys = seedArtistKeys,
+                            seedGenreKeys = seedGenreKeys,
+                            mode = mixMode,
+                            signals = signals
+                        )
+                    } else LibraryCandidateScores(emptyMap(), emptySet())
+                    val keysById = if (radioMode) {
+                        songMetas.associate { it.id to it.primaryArtistKey }
+                    } else emptyMap()
+                    scores to keysById
+                }
                 if (musicAssistantPlayer != null || !appSettings.continueWithDeviceLibrary.value || queueClearedByUser || isMutatingBtVirtualQueue || player.currentMediaItem
                         ?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN) != currentToken) return@launch
                 val currentRepeat = if (btVirtualOriginalQueue != null) btVirtualOriginalRepeatMode else player.repeatMode
@@ -2942,42 +2982,6 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 val snapshot = playbackQueueSnapshot()
                 val libraryIds = rows.map { it.id }.toSet()
                 val played = appSettings.libraryCyclePlayedIds.value.intersect(libraryIds)
-                val radioMode = mixMode != "RANDOM"
-                val songMetas = if (radioMode) rows.map { row ->
-                    val artistNames = chromahub.rhythm.app.util.ArtistSeparator.splitArtistNames(
-                        artistName = row.artist,
-                        delimiters = splitDelimiters,
-                        enabled = splitEnabled
-                    ).ifEmpty { listOf(row.artist).filter { it.isNotBlank() } }
-                    val artistKeys = artistNames
-                        .map { chromahub.rhythm.app.infrastructure.network.recommendationArtistKey(it) }
-                        .filter { it.isNotEmpty() }
-                        .toSet()
-                    val primaryKey = artistKeys.firstOrNull().orEmpty()
-                    val genreKeys = chromahub.rhythm.app.util.GenreUtils.splitGenres(row.genre)
-                        .map { chromahub.rhythm.app.infrastructure.network.recommendationGenreMatchKey(it) }
-                        .filter { it.isNotEmpty() }
-                        .toSet()
-                    LibrarySongMeta(
-                        id = row.id,
-                        primaryArtistKey = primaryKey,
-                        artistKeys = artistKeys,
-                        titleKey = chromahub.rhythm.app.infrastructure.network.recommendationTrackKey(row.title),
-                        genreKeys = genreKeys
-                    )
-                } else emptyList()
-                val scored = if (radioMode) {
-                    scoreLibraryCandidates(
-                        candidates = songMetas,
-                        seedArtistKeys = seedArtistKeys,
-                        seedGenreKeys = seedGenreKeys,
-                        mode = mixMode,
-                        signals = signals
-                    )
-                } else LibraryCandidateScores(emptyMap(), emptySet())
-                val artistKeysById = if (radioMode) {
-                    songMetas.associate { it.id to it.primaryArtistKey }
-                } else emptyMap()
                 val plan = planLibraryContinuation(
                     libraryIds = rows.map { it.id },
                     queuedIds = snapshot.items.drop(snapshot.currentIndex.coerceAtLeast(0)).map { it.mediaId },
@@ -6036,7 +6040,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         wordStarts = BluetoothLyricsWordTiming.align(key.timestamps, texts, timed),
                         panelDigits = key.panelDigits,
                         scrolls = key.scrolls,
-                        speed = key.speed
+                        speed = key.speed,
+                        originals = key.texts
                     )
                 }.onFailure { Log.w(TAG, "Bluetooth lyrics Auto plan failed", it) }.getOrNull()
             }

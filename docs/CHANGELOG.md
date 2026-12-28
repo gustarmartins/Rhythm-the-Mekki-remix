@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Bluetooth lyrics Auto mode, saved per device and off by default. Read one mark from a ruler on the display, and Rhythm keeps each line whole when it fits or has time to scroll. Other lines are split where they are sung, and no line is skipped. Manual settings are kept.
 - Optional next lyric in the album row of Bluetooth displays, for Auto mode. Off by default; library, queue and scrobbled album names stay unchanged.
+- Last.fm radio for library continuation and Home: similar tracks, artists, tags and an optional public username. Used only when Last.fm suggestions are on.
+- Tapping a search result plays that song without queueing the other results.
+
+### Fixed
+- Auto mode keeps a romanized or translated line up when it covers several original lines, instead of showing the song title.
+- Keep the automatic mix and the Last.fm suggestions switch as saved when editing the Last.fm key or username.
+- Keep Last.fm results that arrive before a slow connection times out, and retry lookups that failed offline.
 
 ## [5.5.492.1288 Beta] - 2026-10-01
 

@@ -151,7 +151,8 @@ internal data class LastFmRecommendationSignals(
 internal class LastFmRecommendations(
     private val api: LastFmApi,
     private val now: () -> Long = System::currentTimeMillis,
-    private val pause: suspend (Long) -> Unit = { delay(it) }
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val budgetMs: Long = SIGNAL_BUDGET_MS
 ) {
     private data class Cached<T>(val value: T, val expiresAt: Long)
 
@@ -210,71 +211,58 @@ internal class LastFmRecommendations(
         val trimmedUser = username.trim()
         if (primaryArtist == null && trimmedUser.isBlank()) return LastFmRecommendationSignals()
 
-        val budgetResult = withTimeoutOrNull(SIGNAL_BUDGET_MS) {
-            val seedArtistKeys = cleanArtists.mapTo(linkedSetOf(), ::recommendationArtistKey)
-                .ifEmpty { primaryArtist?.let { setOf(recommendationArtistKey(it)) }.orEmpty() }
+        val seedArtistKeys = cleanArtists.mapTo(linkedSetOf(), ::recommendationArtistKey)
+            .ifEmpty { primaryArtist?.let { setOf(recommendationArtistKey(it)) }.orEmpty() }
+        // Filled as each lookup finishes, so a slow connection keeps what already arrived.
+        // Lookups about the current song go first; personal taste only refines them.
+        var similarTracks = emptyMap<Pair<String, String>, Double>()
+        val similarArtists = linkedMapOf<String, Double>()
+        var trackTags = emptyList<String>()
+        var artistTags = emptyList<String>()
+        val tagArtists = linkedMapOf<String, Double>()
+        val tagTracks = linkedMapOf<Pair<String, String>, Double>()
+        var userTaste = LastFmUserTaste()
 
-            val userTaste = if (trimmedUser.isNotBlank()) {
-                fetchUserTaste(trimmedKey, trimmedUser)
-            } else LastFmUserTaste()
-
-            val similarTracks = if (primaryArtist != null && cleanTitle.isNotBlank() && mode != "ARTIST_FIRST") {
-                fetchSimilarTracks(trimmedKey, primaryArtist, cleanTitle)
-            } else emptyMap()
-
-            val similarArtists = if (primaryArtist != null && mode != "GENRE_FIRST") {
-                val merged = linkedMapOf<String, Double>()
+        val completed = withTimeoutOrNull(budgetMs) {
+            if (primaryArtist != null && cleanTitle.isNotBlank() && mode != "ARTIST_FIRST") {
+                similarTracks = fetchSimilarTracks(trimmedKey, primaryArtist, cleanTitle)
+            }
+            if (primaryArtist != null && mode != "GENRE_FIRST") {
                 for (seedArtist in cleanArtists.ifEmpty { listOf(primaryArtist) }.take(2)) {
                     for ((artistKey, match) in fetchSimilarArtistsWeighted(trimmedKey, seedArtist)) {
-                        merged[artistKey] = max(merged[artistKey] ?: 0.0, match)
+                        similarArtists[artistKey] = max(similarArtists[artistKey] ?: 0.0, match)
                     }
                 }
-                merged
-            } else emptyMap()
-
-            val trackTags = if (primaryArtist != null && cleanTitle.isNotBlank() && mode != "ARTIST_FIRST") {
-                fetchTrackTags(trimmedKey, primaryArtist, cleanTitle)
-            } else emptyList()
-
-            val artistTags = if (primaryArtist != null && mode != "ARTIST_FIRST") {
-                fetchArtistTags(trimmedKey, primaryArtist)
-            } else emptyList()
-
-            val selectedThemeTags = if (mode != "ARTIST_FIRST") {
-                pickThemeTags(trackTags, artistTags, maxCount = 2)
-            } else emptyList()
-
-            val allTagKeys = (trackTags + artistTags).map(::recommendationGenreMatchKey)
-                .filter { it.isNotEmpty() }.toSet()
-
-            val tagArtists = linkedMapOf<String, Double>()
-            val tagTracks = linkedMapOf<Pair<String, String>, Double>()
-            for ((index, tag) in selectedThemeTags.withIndex()) {
-                val decay = if (index == 0) 1.0 else 0.78
-                for ((artistKey, weight) in fetchTagTopArtists(trimmedKey, tag)) {
-                    tagArtists[artistKey] = max(tagArtists[artistKey] ?: 0.0, weight * decay)
-                }
-                if (mode == "SMART" || mode == "GENRE_FIRST") {
+            }
+            if (primaryArtist != null && mode != "ARTIST_FIRST") {
+                if (cleanTitle.isNotBlank()) trackTags = fetchTrackTags(trimmedKey, primaryArtist, cleanTitle)
+                artistTags = fetchArtistTags(trimmedKey, primaryArtist)
+                for ((index, tag) in pickThemeTags(trackTags, artistTags, maxCount = 2).withIndex()) {
+                    val decay = if (index == 0) 1.0 else 0.78
+                    for ((artistKey, weight) in fetchTagTopArtists(trimmedKey, tag)) {
+                        tagArtists[artistKey] = max(tagArtists[artistKey] ?: 0.0, weight * decay)
+                    }
                     for ((trackKey, weight) in fetchTagTopTracks(trimmedKey, tag)) {
                         tagTracks[trackKey] = max(tagTracks[trackKey] ?: 0.0, weight * decay)
                     }
                 }
             }
+            if (trimmedUser.isNotBlank()) userTaste = fetchUserTaste(trimmedKey, trimmedUser)
+            true
+        } == true
 
-            LastFmRecommendationSignals(
-                similarTracks = similarTracks,
-                similarArtists = similarArtists,
-                tagKeys = allTagKeys,
-                tagArtists = tagArtists,
-                tagTracks = tagTracks,
-                topUserArtists = userTaste.topArtists,
-                topUserTracks = userTaste.topTracks,
-                seedArtists = seedArtistKeys
-            )
-        }
-
-        val signals = budgetResult ?: LastFmRecommendationSignals()
-        if (budgetResult == null) {
+        val signals = LastFmRecommendationSignals(
+            similarTracks = similarTracks,
+            similarArtists = similarArtists,
+            tagKeys = (trackTags + artistTags).map(::recommendationGenreMatchKey)
+                .filter { it.isNotEmpty() }.toSet(),
+            tagArtists = tagArtists,
+            tagTracks = tagTracks,
+            topUserArtists = userTaste.topArtists,
+            topUserTracks = userTaste.topTracks,
+            seedArtists = seedArtistKeys
+        )
+        if (!completed && signals.isEmpty) {
             _lastStatus.value = "Timed out reaching Last.fm; used local library mix"
         } else if (!signals.isEmpty) {
             val parts = buildList {
@@ -343,7 +331,7 @@ internal class LastFmRecommendations(
         mutex.withLock { artistCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("artist.getSimilar") { parseArtistMatches(api.similarArtists(key, artist)) }
-            ?: emptyMap()
+            ?: return emptyMap()
         mutex.withLock { putCache(artistCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -353,7 +341,7 @@ internal class LastFmRecommendations(
         mutex.withLock { trackCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("track.getSimilar") { parseTrackMatches(api.similarTracks(key, artist, title)) }
-            ?: emptyMap()
+            ?: return emptyMap()
         mutex.withLock { putCache(trackCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -363,7 +351,7 @@ internal class LastFmRecommendations(
         mutex.withLock { trackTagCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("track.getTopTags") { parseTopTags(api.trackTopTags(key, artist, title)) }
-            ?: emptyList()
+            ?: return emptyList()
         mutex.withLock { putCache(trackTagCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -373,7 +361,7 @@ internal class LastFmRecommendations(
         mutex.withLock { artistTagCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("artist.getTopTags") { parseTopTags(api.artistTopTags(key, artist)) }
-            ?: emptyList()
+            ?: return emptyList()
         mutex.withLock { putCache(artistTagCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -383,7 +371,7 @@ internal class LastFmRecommendations(
         mutex.withLock { tagArtistCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("tag.getTopArtists") { parseRankedArtists(api.tagTopArtists(key, tag)) }
-            ?: emptyMap()
+            ?: return emptyMap()
         mutex.withLock { putCache(tagArtistCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -393,7 +381,7 @@ internal class LastFmRecommendations(
         mutex.withLock { tagTrackCache[cacheKey]?.takeIf { it.expiresAt > now() }?.value }?.let { return it }
         pace()
         val result = safeCall("tag.getTopTracks") { parseRankedTracks(api.tagTopTracks(key, tag)) }
-            ?: emptyMap()
+            ?: return emptyMap()
         mutex.withLock { putCache(tagTrackCache, cacheKey, result, now(), POSITIVE_TTL_MS, NEGATIVE_TTL_MS) }
         return result
     }
@@ -406,6 +394,8 @@ internal class LastFmRecommendations(
         val artists = linkedMapOf<String, Double>()
         val tracks = linkedMapOf<Pair<String, String>, Double>()
 
+        var complete = true
+
         fun mergeArtists(source: Map<String, Double>, scale: Double) {
             for ((k, v) in source) artists[k] = max(artists[k] ?: 0.0, v * scale)
         }
@@ -415,23 +405,24 @@ internal class LastFmRecommendations(
 
         pace()
         safeCall("user.getTopArtists") { parseRankedArtists(api.userTopArtists(key, username, "overall"), "topartists") }
-            ?.let { mergeArtists(it, 0.85) }
+            ?.let { mergeArtists(it, 0.85) } ?: run { complete = false }
         pace()
         safeCall("user.getTopArtists") { parseRankedArtists(api.userTopArtists(key, username, "3month"), "topartists") }
-            ?.let { mergeArtists(it, 1.0) }
+            ?.let { mergeArtists(it, 1.0) } ?: run { complete = false }
         pace()
         safeCall("user.getTopTracks") { parseRankedTracks(api.userTopTracks(key, username, "overall"), "toptracks") }
-            ?.let { mergeTracks(it, 0.85) }
+            ?.let { mergeTracks(it, 0.85) } ?: run { complete = false }
         pace()
         safeCall("user.getTopTracks") { parseRankedTracks(api.userTopTracks(key, username, "3month"), "toptracks") }
-            ?.let { mergeTracks(it, 1.0) }
+            ?.let { mergeTracks(it, 1.0) } ?: run { complete = false }
         pace()
         safeCall("user.getLovedTracks") { parseRankedTracks(api.userLovedTracks(key, username), "lovedtracks") }
-            ?.let { mergeTracks(it, 1.0) }
+            ?.let { mergeTracks(it, 1.0) } ?: run { complete = false }
 
         val taste = LastFmUserTaste(artists, tracks)
         mutex.withLock {
-            putCache(userTasteCache, cacheKey, taste, now(), USER_TASTE_TTL_MS, NEGATIVE_TTL_MS, maxEntries = 16)
+            putCache(userTasteCache, cacheKey, taste, now(),
+                if (complete) USER_TASTE_TTL_MS else NEGATIVE_TTL_MS, NEGATIVE_TTL_MS, maxEntries = 16)
         }
         return taste
     }

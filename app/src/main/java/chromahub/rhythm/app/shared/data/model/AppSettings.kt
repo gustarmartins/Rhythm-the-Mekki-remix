@@ -1467,7 +1467,9 @@ class AppSettings private constructor(context: Context) {
     private val _contextQueuePreference = MutableStateFlow(prefs.getString(KEY_CONTEXT_QUEUE_PREFERENCE, "RANDOM")!!)
     val contextQueuePreference: StateFlow<String> = _contextQueuePreference.asStateFlow()
 
-    private val _contextQueuePrefExplicit = MutableStateFlow(prefs.getBoolean(KEY_CONTEXT_QUEUE_PREF_EXPLICIT, false))
+    // Older versions only stored a mix when the owner picked one, so a stored value is a choice.
+    private val _contextQueuePrefExplicit = MutableStateFlow(
+        prefs.getBoolean(KEY_CONTEXT_QUEUE_PREF_EXPLICIT, prefs.contains(KEY_CONTEXT_QUEUE_PREFERENCE)))
     val contextQueuePrefExplicit: StateFlow<Boolean> = _contextQueuePrefExplicit.asStateFlow()
 
     // Independent of the retained queue: replacing a search or compacting history must not
@@ -1503,9 +1505,8 @@ class AppSettings private constructor(context: Context) {
         get() = _lastFmRecommendationsEnabled.value && _lastFmApiKey.value.isNotBlank()
 
     /**
-     * Resolves the effective automatic mix mode. Installs that already enabled Last.fm before
-     * SMART existed (stored value "RANDOM", never explicitly picked) upgrade to SMART automatically,
-     * while an explicit choice of RANDOM is always honored.
+     * Resolves the effective automatic mix mode. Without a saved choice, SMART is used while
+     * Last.fm is active and RANDOM otherwise. A saved choice is always honored.
      */
     val effectiveContextQueuePreference: String
         get() = resolveContextQueuePreference(
