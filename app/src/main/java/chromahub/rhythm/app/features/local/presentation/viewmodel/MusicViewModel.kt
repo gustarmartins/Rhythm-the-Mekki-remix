@@ -4724,7 +4724,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             if (mediaController?.shuffleModeEnabled == true) {
-                syncQueueWithMediaController()
+                // Every Bluetooth lyric line also lands here, without changing the queue.
+                syncQueueWithMediaController(onlyIfChanged = true)
             }
         }
 
@@ -9548,6 +9549,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private var serviceQueueSyncJob: Job? = null
     private var serviceQueueSyncRequested = false
+    private var pendingSyncOnlyIfChanged = false
+    /** The service queue this screen state was built from, so an unchanged one is not read again. */
+    private data class SyncedServiceQueue(
+        val controller: MediaController, val revision: Long, val index: Int, val total: Int)
+    private var lastSyncedServiceQueue: SyncedServiceQueue? = null
 
     private suspend fun readServiceQueue(controller: MediaController, args: Bundle): SessionResult =
         suspendCancellableCoroutine { continuation ->
@@ -9561,14 +9567,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             continuation.invokeOnCancellation { future.cancel(false) }
         }
 
-    private fun syncServiceOwnedQueue(controller: MediaController) {
+    private fun syncServiceOwnedQueue(controller: MediaController, onlyIfChanged: Boolean = false) {
         if (serviceQueueSyncJob?.isActive == true) {
+            pendingSyncOnlyIfChanged = onlyIfChanged && (!serviceQueueSyncRequested || pendingSyncOnlyIfChanged)
             serviceQueueSyncRequested = true
             return
         }
         serviceQueueSyncRequested = false
         serviceQueueSyncJob = viewModelScope.launch {
             try {
+                if (onlyIfChanged) {
+                    val current = readServiceQueue(controller, Bundle().apply { putInt(PlayNextCommand.LIMIT, 1) })
+                    if (current.resultCode == SessionResult.RESULT_SUCCESS && lastSyncedServiceQueue ==
+                        SyncedServiceQueue(controller, current.extras.getLong(PlayNextCommand.REVISION),
+                            current.extras.getInt(PlayNextCommand.CURRENT_INDEX, -1),
+                            current.extras.getInt(PlayNextCommand.TOTAL))) return@launch
+                }
                 repeat(3) {
                     val ids = mutableListOf<String>()
                     val tokens = mutableListOf<String>()
@@ -9636,6 +9650,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     source?.let(queueStateHolder::setQueueSourceName)
                     _currentSong.value = resolved.getOrNull(index)
                     _isFavorite.value = _currentSong.value?.id in _favoriteSongs.value
+                    lastSyncedServiceQueue = version?.let { SyncedServiceQueue(controller, it, index, total) }
                     Log.d(TAG, "Synced complete service queue: ${resolved.size} occurrences, index=$index")
                     return@launch
                 }
@@ -9645,18 +9660,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             finally {
                 serviceQueueSyncJob = null
                 if (serviceQueueSyncRequested && mediaController === controller && kotlinx.coroutines.currentCoroutineContext().isActive) {
-                    syncServiceOwnedQueue(controller)
+                    syncServiceOwnedQueue(controller, pendingSyncOnlyIfChanged)
                 }
             }
         }
     }
 
-    fun syncQueueWithMediaController() {
+    fun syncQueueWithMediaController(onlyIfChanged: Boolean = false) {
         mediaController?.let { controller ->
             if (controller.mediaItemCount <= 1 && controller.currentMediaItem != null &&
                 (isBluetoothLyricsLegacyCarModeActive() ||
                     controller.currentMediaItem?.mediaMetadata?.extras?.containsKey(PlayNextCommand.CURRENT_INDEX) == true)) {
-                syncServiceOwnedQueue(controller)
+                syncServiceOwnedQueue(controller, onlyIfChanged)
                 return
             }
             Log.d(TAG, "Syncing queue with MediaController")
