@@ -48,8 +48,8 @@ internal class HomeFeedStateHolder(
     private val scope: CoroutineScope,
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val random: Random = Random.Default,
-    private val fetchSignals: (suspend (HomeFeedInput, String, String, List<String>) -> LastFmRecommendationSignals)? = null,
-    private val similarArtists: suspend (String, String) -> Set<String> = DEFAULT_SIMILAR_ARTISTS
+    private val similarArtists: suspend (String, String) -> Set<String> = DEFAULT_SIMILAR_ARTISTS,
+    private val fetchSignals: (suspend (HomeFeedInput, String, String, List<String>) -> LastFmRecommendationSignals)? = null
 ) {
     private val _feed = MutableStateFlow(HomeFeedSnapshot())
     val feed = _feed.asStateFlow()
