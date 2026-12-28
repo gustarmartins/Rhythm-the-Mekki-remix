@@ -3,6 +3,7 @@ package chromahub.rhythm.app.features.local.presentation.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals
 import chromahub.rhythm.app.shared.data.model.Album
 import chromahub.rhythm.app.shared.data.model.Song
 import kotlinx.coroutines.CompletableDeferred
@@ -30,12 +31,14 @@ class HomeFeedStateHolderTest {
         lastFmEnabled = true, lastFmKey = "test-key", splitArtists = true, artistDelimiters = ";"
     )
 
+    private fun similar(artist: String) = LastFmRecommendationSignals(similarArtists = mapOf(artist to 1.0))
+
     private suspend fun HomeFeedStateHolder.awaitFeed() = withTimeout(5000) { refreshing.first { !it } }
 
     @Test fun returningToHomePreservesSelectionsAndDoesNotRequestLastFmAgain() = runBlocking {
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(1)) { _, _ ->
-            calls++; setOf("björk")
+        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(1)) { _, _, _, _ ->
+            calls++; similar("björk")
         }
         val source = input()
         holder.update(source); holder.awaitFeed()
@@ -50,7 +53,7 @@ class HomeFeedStateHolderTest {
     @Test fun thresholdAndManualRefreshAreTheOnlyReasonsToRotateUnchangedContent() = runBlocking {
         var time = 1000L
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { time }, random = Random(2)) { _, _ -> calls++; setOf("björk") }
+        val holder = HomeFeedStateHolder(this, now = { time }, random = Random(2)) { _, _, _, _ -> calls++; similar("björk") }
         val source = input()
         holder.update(source); holder.awaitFeed()
         val original = holder.feed.value
@@ -67,7 +70,7 @@ class HomeFeedStateHolderTest {
     }
 
     @Test fun metadataUpdatesAndCountChangesPreserveOrderAndReadCurrentObjects() = runBlocking {
-        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(3)) { _, _ -> emptySet() }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(3)) { _, _, _, _ -> LastFmRecommendationSignals() }
         val source = input()
         holder.update(source); holder.awaitFeed()
         val ids = holder.feed.value.albums.map { it.id }
@@ -81,7 +84,7 @@ class HomeFeedStateHolderTest {
     @Test fun metadataAndHistoryUpdatesDoNotKeepPostponingTheFreshnessDeadline() = runBlocking {
         var time = 1000L
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { time }) { _, _ -> calls++; setOf("björk") }
+        val holder = HomeFeedStateHolder(this, now = { time }) { _, _, _, _ -> calls++; similar("björk") }
         val source = input()
         holder.update(source); holder.awaitFeed()
         time += HomeFeedStateHolder.FRESHNESS_MS / 2
@@ -95,7 +98,7 @@ class HomeFeedStateHolderTest {
     }
 
     @Test fun libraryFiltersRemoveIneligibleSongsAndAlbumsWithoutReshufflingSurvivors() = runBlocking {
-        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(4)) { _, _ -> setOf("björk") }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(4)) { _, _, _, _ -> similar("björk") }
         val source = input()
         holder.update(source); holder.awaitFeed()
         val oldIds = holder.feed.value.albums.map { it.id }
@@ -110,10 +113,10 @@ class HomeFeedStateHolderTest {
 
     @Test fun disablingLastFmOrChangingKeyDiscardsOldHintsAndUsesCurrentSettings() = runBlocking {
         val keys = mutableListOf<String>()
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { key, seed ->
-            keys += key
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { request, seed, _, _ ->
+            keys += request.lastFmKey
             assertEquals("Seed", seed)
-            setOf(if (key == "test-key") "björk" else "unrelated")
+            similar(if (request.lastFmKey == "test-key") "björk" else "unrelated")
         }
         val source = input()
         holder.update(source); holder.awaitFeed()
@@ -127,7 +130,7 @@ class HomeFeedStateHolderTest {
 
     @Test fun offlineOrEmptyResultsKeepLocalRecommendationsAndDoNotRetryOnTabReturn() = runBlocking {
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ -> calls++; throw java.io.IOException("offline") }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ -> calls++; throw java.io.IOException("offline") }
         val source = input()
         holder.update(source); holder.awaitFeed()
         assertEquals("local", holder.feed.value.recommendations.first().id)
@@ -137,7 +140,7 @@ class HomeFeedStateHolderTest {
     }
 
     @Test fun recentExclusionUsesIdsAndAlbumTitlesDoNotCreateFalseMatches() = runBlocking {
-        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(6)) { _, _ -> emptySet() }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }, random = Random(6)) { _, _, _, _ -> LastFmRecommendationSignals() }
         val source = input().copy(recommendedCount = 10,
             recentlyPlayed = listOf(song("recent").copy(title = "Old metadata")))
         holder.update(source); holder.awaitFeed()
@@ -147,7 +150,7 @@ class HomeFeedStateHolderTest {
     }
 
     @Test fun hiddenRecommendationsNeverMakeNetworkRequests() = runBlocking {
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ -> error("Hidden section must stay idle") }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ -> error("Hidden section must stay idle") }
         holder.update(input().copy(showRecommendations = false)); holder.awaitFeed()
         assertTrue(holder.feed.value.recommendations.isEmpty())
         assertEquals(6, holder.feed.value.albums.size)
@@ -155,30 +158,30 @@ class HomeFeedStateHolderTest {
 
     @Test fun replacedLookupCannotOverwriteNewSettings() = runBlocking {
         val started = CompletableDeferred<Unit>()
-        val blocked = CompletableDeferred<Set<String>>()
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ -> started.complete(Unit); blocked.await() }
+        val blocked = CompletableDeferred<LastFmRecommendationSignals>()
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ -> started.complete(Unit); blocked.await() }
         val source = input()
         holder.update(source)
         withTimeout(5000) { started.await() }
         assertTrue(holder.feed.value.recommendations.isNotEmpty())
         holder.update(source.copy(lastFmEnabled = false)); holder.awaitFeed()
-        blocked.complete(setOf("björk"))
+        blocked.complete(similar("björk"))
         assertFalse(holder.feed.value.usesLastFm)
         assertEquals("local", holder.feed.value.recommendations.first().id)
     }
 
     @Test fun libraryChangesDuringLookupAreReconciledWithoutCancellingOrRepeatingIt() = runBlocking {
         val started = CompletableDeferred<Unit>()
-        val result = CompletableDeferred<Set<String>>()
+        val result = CompletableDeferred<LastFmRecommendationSignals>()
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ ->
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ ->
             calls++; started.complete(Unit); result.await()
         }
         val source = input()
         holder.update(source)
         withTimeout(5000) { started.await() }
         holder.update(source.copy(songs = source.songs.filterNot { it.id == "similar" }))
-        result.complete(setOf("björk"))
+        result.complete(similar("björk"))
         holder.awaitFeed()
         assertEquals(1, calls)
         assertFalse(holder.feed.value.recommendations.any { it.id == "similar" })
@@ -186,7 +189,7 @@ class HomeFeedStateHolderTest {
     }
 
     @Test fun emptyLibraryAndMissingCredentialsNeverRequestLastFm() = runBlocking {
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ -> error("No credentials or seed") }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ -> error("No credentials or seed") }
         holder.update(input().copy(albums = emptyList(), songs = emptyList(), recentlyPlayed = emptyList()))
         holder.awaitFeed()
         assertTrue(holder.feed.value.albums.isEmpty())
@@ -198,7 +201,7 @@ class HomeFeedStateHolderTest {
 
     @Test fun libraryArrivingDuringInitialPreparationStartsOneFreshSession() = runBlocking {
         var calls = 0
-        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _ -> calls++; setOf("björk") }
+        val holder = HomeFeedStateHolder(this, now = { 1000 }) { _, _, _, _ -> calls++; similar("björk") }
         val source = input()
         holder.update(source.copy(albums = emptyList(), songs = emptyList(), recentlyPlayed = emptyList()))
         // Both emissions happen before the initial worker runs, as during cold Room loading.
@@ -226,7 +229,7 @@ class HomeFeedStateHolderTest {
             fetchSignals = { _, artist, title, _ ->
                 assertEquals("JENNIE", artist)
                 assertEquals("Power Trip", title)
-                chromahub.rhythm.app.infrastructure.network.LastFmRecommendationSignals(
+                LastFmRecommendationSignals(
                     similarTracks = mapOf(("aespa" to "drama") to 0.95),
                     tagKeys = setOf("videogame"),
                     topUserTracks = mapOf(("daft punk" to "one more time") to 1.0)
