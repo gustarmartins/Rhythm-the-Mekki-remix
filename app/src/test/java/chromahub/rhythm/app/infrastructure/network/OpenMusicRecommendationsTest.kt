@@ -9,10 +9,11 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-class OpenMusicRecommendationsTest {
-    private fun obj(json: String): JsonObject = JsonParser.parseString(json).asJsonObject
-    private fun arr(json: String): JsonArray = JsonParser.parseString(json).asJsonArray
+// Top level, so the nested fakes can use them too.
+private fun obj(json: String): JsonObject = JsonParser.parseString(json).asJsonObject
+private fun arr(json: String): JsonArray = JsonParser.parseString(json).asJsonArray
 
+class OpenMusicRecommendationsTest {
     private open class FakeLbApi : ListenBrainzApi {
         override suspend fun userTopArtists(user: String, range: String, count: Int) = obj("""{"payload":{"artists":[]}}""")
         override suspend fun userTopRecordings(user: String, range: String, count: Int) = obj("""{"payload":{"recordings":[]}}""")
