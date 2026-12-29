@@ -4469,6 +4469,11 @@ class MusicRepository(context: Context) {
                     targetDurationMs = durationMs,
                     isTempoEdited = isTempoEdited
                 )
+            }?.let {
+                // Only online lyrics carry a cache version. The owner's edits, files and tags stay as they are.
+                if (it.cacheVersion == null || !it.hasSyncedLyrics()) it
+                else LyricsTimingPolicy.shiftToAudioStart(
+                    it, chromahub.rhythm.app.util.AtmosLeadIn.shiftMs(context, songUri))
             }
 
         // Use song ID in cache key if available to prevent wrong lyrics for songs with similar metadata
@@ -4611,6 +4616,7 @@ class MusicRepository(context: Context) {
                 LyricsOrigin.LOCAL -> fetchFromLocal()
                 LyricsOrigin.EMBEDDED -> fetchFromEmbedded()
                 LyricsOrigin.API -> fetchFromAPI(wantRomanization, wantTranslation)
+                    ?.copy(cacheVersion = LYRICS_CACHE_VERSION)
             }?.let { lyrics ->
                 if (lyrics.source.isNullOrBlank()) lyrics.copy(source = origin.label) else lyrics
             }

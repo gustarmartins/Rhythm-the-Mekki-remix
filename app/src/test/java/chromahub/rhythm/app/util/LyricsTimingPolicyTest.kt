@@ -98,6 +98,22 @@ class LyricsTimingPolicyTest {
     }
 
     @Test
+    fun lateAtmosStart_movesLinesAndWordsOnce_andBackForTheStereoEdition() {
+        val stereo = LyricsData(
+            plainLyrics = "Salt air",
+            syncedLyrics = "[00:05.91]<00:05.91>Salt <00:06.61>air",
+            wordByWordLyrics = """[{"timestamp":5910,"endtime":7310,"text":[{"text":"Salt","timestamp":5910,"endtime":6610,"part":false}]}]""",
+            cacheVersion = 2
+        )
+        val atmos = LyricsTimingPolicy.shiftToAudioStart(stereo, 890L)
+        assertEquals("[00:06.80]<00:06.80>Salt <00:07.50>air", atmos.syncedLyrics)
+        assertEquals(6_800L, RhythmLyricsParser.parseWordByWordLyrics(atmos.wordByWordLyrics!!).first().lineTimestamp)
+        assertEquals(atmos, LyricsTimingPolicy.shiftToAudioStart(atmos, 890L))
+        assertEquals(stereo.syncedLyrics, LyricsTimingPolicy.shiftToAudioStart(atmos, 0L).syncedLyrics)
+        assertEquals(stereo, LyricsTimingPolicy.shiftToAudioStart(stereo, 0L))
+    }
+
+    @Test
     fun explicitTempoRatio_dividesTimestampsExactlyOnceWithoutDurationGuess() {
         val raw = LyricsData(
             plainLyrics = "a\nb",

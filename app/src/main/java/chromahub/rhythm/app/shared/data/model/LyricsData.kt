@@ -23,7 +23,9 @@ data class LyricsData(
      * Explicit playback-rate ratio between the lyric timeline and the audio (e.g. 1.25 for a
      * Nightcore edit that plays 25% faster). Timestamps are divided by this value. Cleared once applied.
      */
-    val sourceTempoRatio: Double? = null
+    val sourceTempoRatio: Double? = null,
+    /** How far these lyrics were already moved to fit a late Atmos start. Null when never moved. */
+    val audioStartShiftMs: Long? = null
 ) : Parcelable {
     
     /**

@@ -174,35 +174,57 @@ object LyricsTimingPolicy {
 
     fun scaleLrcTimestamps(lrcContent: String, scale: Double): String {
         if (lrcContent.isBlank() || !scale.isFinite() || scale <= 0.0) return lrcContent
+        return mapLrcTimestamps(lrcContent) { (it * scale).roundToLong() }
+    }
+
+    /**
+     * Moves lyrics timed to the stereo release to where this track's audio starts. [shiftMs] is the
+     * total for the track, so lyrics already moved for it, or for another edition, end up right.
+     */
+    fun shiftToAudioStart(lyrics: LyricsData, shiftMs: Long): LyricsData {
+        val delta = shiftMs - (lyrics.audioStartShiftMs ?: 0L)
+        if (delta == 0L || !lyrics.hasSyncedLyrics()) return lyrics
+        return lyrics.copy(
+            syncedLyrics = lyrics.syncedLyrics?.let { lrc -> mapLrcTimestamps(lrc) { it + delta } },
+            wordByWordLyrics = lyrics.wordByWordLyrics?.let { json -> mapWordByWordTimes(json) { it + delta } },
+            audioStartShiftMs = shiftMs
+        )
+    }
+
+    private fun mapLrcTimestamps(lrcContent: String, map: (Long) -> Long): String {
         val withScaledLines = lrcLineTimestampRegex.replace(lrcContent) { m ->
-            val startMs = (parseTimePartsMs(m.groupValues[1], m.groupValues[2], m.groupValues[3]) * scale).roundToLong()
+            val startMs = map(parseTimePartsMs(m.groupValues[1], m.groupValues[2], m.groupValues[3]))
             val startFormatted = formatTimeMs(startMs)
             if (m.groupValues[4].isNotEmpty()) {
-                val endMs = (parseTimePartsMs(m.groupValues[4], m.groupValues[5], m.groupValues[6]) * scale).roundToLong()
+                val endMs = map(parseTimePartsMs(m.groupValues[4], m.groupValues[5], m.groupValues[6]))
                 "[$startFormatted-${formatTimeMs(endMs)}]"
             } else {
                 "[$startFormatted]"
             }
         }
         return lrcWordTimestampRegex.replace(withScaledLines) { wm ->
-            val wordMs = (parseTimePartsMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]) * scale).roundToLong()
+            val wordMs = map(parseTimePartsMs(wm.groupValues[1], wm.groupValues[2], wm.groupValues[3]))
             "<${formatTimeMs(wordMs)}>"
         }
     }
 
     fun scaleWordByWordJson(wordByWordJson: String, scale: Double): String {
         if (wordByWordJson.isBlank() || !scale.isFinite() || scale <= 0.0) return wordByWordJson
+        return mapWordByWordTimes(wordByWordJson) { (it * scale).roundToLong() }
+    }
+
+    private fun mapWordByWordTimes(wordByWordJson: String, map: (Long) -> Long): String {
         return try {
             val listType = object : TypeToken<List<RhythmLyricsLine>>() {}.type
             val lines: List<RhythmLyricsLine> = gson.fromJson(wordByWordJson, listType) ?: return wordByWordJson
             val scaled = lines.map { line ->
-                val scaledStart = line.timestamp?.let { (it * scale).roundToLong().coerceAtLeast(0L) }
+                val scaledStart = line.timestamp?.let { map(it).coerceAtLeast(0L) }
                 val scaledEnd = line.endtime?.let { rawEnd ->
-                    if (rawEnd > 86_400_000L) rawEnd else (rawEnd * scale).roundToLong().coerceAtLeast(scaledStart ?: 0L)
+                    if (rawEnd > 86_400_000L) rawEnd else map(rawEnd).coerceAtLeast(scaledStart ?: 0L)
                 }
                 val scaledWords = line.text?.map { word ->
-                    val wStart = (word.timestamp * scale).roundToLong().coerceAtLeast(0L)
-                    val wEnd = maxOf(wStart, (word.endtime * scale).roundToLong())
+                    val wStart = map(word.timestamp).coerceAtLeast(0L)
+                    val wEnd = maxOf(wStart, map(word.endtime))
                     word.copy(timestamp = wStart, endtime = wEnd)
                 }
                 line.copy(
