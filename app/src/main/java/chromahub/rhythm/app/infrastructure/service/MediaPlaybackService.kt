@@ -773,7 +773,23 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         Log.d(TAG, "Service created")
 
         setMediaNotificationProvider(
-            androidx.media3.session.DefaultMediaNotificationProvider(this).apply {
+            object : androidx.media3.session.DefaultMediaNotificationProvider(this) {
+                override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence? =
+                    resolveNotificationContentText(
+                        metadata = metadata,
+                        hideLyrics = shouldSuppressPhoneNotificationLyrics(),
+                        originalTitleKey = METADATA_EXTRA_ORIGINAL_TITLE,
+                        originalArtistKey = METADATA_EXTRA_ORIGINAL_ARTIST,
+                    ).first
+
+                override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? =
+                    resolveNotificationContentText(
+                        metadata = metadata,
+                        hideLyrics = shouldSuppressPhoneNotificationLyrics(),
+                        originalTitleKey = METADATA_EXTRA_ORIGINAL_TITLE,
+                        originalArtistKey = METADATA_EXTRA_ORIGINAL_ARTIST,
+                    ).second
+            }.apply {
                 setSmallIcon(chromahub.rhythm.app.R.drawable.ic_notification)
             }
         )
@@ -1077,6 +1093,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
     
     private fun startForegroundWithNotification(title: String = "Rhythm Music", content: String = "Rhythm is starting."): Boolean {
+        notificationLyricGate.invalidatePostedNotification()
         val attempt = foregroundPromotion.beginAttempt()
         val notificationBuilder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -1140,6 +1157,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun updateForegroundNotification(title: String, content: String) {
+        notificationLyricGate.invalidatePostedNotification()
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -2176,6 +2194,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val currentShuffleCommand = shuffleCommand
             val currentRepeatCommand = repeatCommand
             
+            notificationCustomLayoutRevision++
             mediaSession?.setCustomLayout(ImmutableList.of(currentShuffleCommand, currentRepeatCommand))
             
             // Update state tracking after successful update
@@ -3576,6 +3595,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         appSettings.recordSelectionPlaybackIntent(player.playWhenReady)
         appSettings.recordSelectionPlaybackActivity(player.isPlaying)
         mediaSession?.player = player
+        notificationLyricGate.invalidatePostedNotification()
         reconcileMediaDisplayLyricsLoop()
         pendingPlayNextTokens.clear()
         return true
@@ -4485,27 +4505,98 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         session: MediaSession,
         startInForegroundRequired: Boolean
     ): ListenableFuture<Void?> {
+        val postGeneration = if (::player.isInitialized && ::appSettings.isInitialized && session == mediaSession) {
+            val suppressLyricUpdates = shouldSuppressPhoneNotificationLyrics()
+            val snapshot = captureNotificationSnapshot(session, startInForegroundRequired)
+            notificationLyricGate.beginUpdate(
+                snapshot = snapshot,
+                isPlaybackOngoing = isPlaybackOngoing,
+                isSessionAdded = isSessionAdded(session),
+                suppressLyricUpdates = suppressLyricUpdates,
+            ) ?: return Futures.immediateVoidFuture()
+        } else {
+            null
+        }
         // Only observe Media3's real promotion completion. Ordinary notification
         // updates neither clear a failure nor supersede an in-flight admission.
         val attempt = if (startInForegroundRequired) foregroundPromotion.beginAttempt() else null
         val result = try {
             super.onUpdateNotificationAsync(session, startInForegroundRequired)
         } catch (error: Exception) {
+            postGeneration?.let(notificationLyricGate::onPostFailed)
             attempt?.let { foregroundPromotion.completeAttempt(it, succeeded = false) }
             throw error
         }
-        if (attempt != null) result.addListener({
+        if (attempt != null || postGeneration != null) result.addListener({
             try {
                 result.get() // Completion listener: never waits for outstanding work.
-                foregroundPromotion.completeAttempt(attempt, succeeded = true)
+                attempt?.let { foregroundPromotion.completeAttempt(it, succeeded = true) }
             } catch (error: Exception) {
                 if (error is InterruptedException) Thread.currentThread().interrupt()
-                if (foregroundPromotion.completeAttempt(attempt, succeeded = false)) {
+                postGeneration?.let(notificationLyricGate::onPostFailed)
+                if (attempt != null && foregroundPromotion.completeAttempt(attempt, succeeded = false)) {
                     Log.w(TAG, "Media3 foreground promotion failed; the next explicit Play may retry", error)
                 }
             }
         }, ContextCompat.getMainExecutor(this))
         return result
+    }
+
+    private fun shouldSuppressPhoneNotificationLyrics(): Boolean =
+        ::appSettings.isInitialized && currentLyricsDelivery().suppressPhoneNotificationLyrics
+
+    private fun captureNotificationSnapshot(
+        session: MediaSession,
+        startInForegroundRequired: Boolean,
+    ): MediaNotificationSnapshot {
+        val activePlayer = session.player
+        val item = activePlayer.currentMediaItem
+        val metadata = activePlayer.mediaMetadata
+        val extras = metadata.extras
+        val canonicalSong = serviceBtCanonicalSong?.takeIf { it.id == item?.mediaId }
+        val lyricOwnedForItem = item != null && item.mediaId == lastServiceBtAppliedSongId
+        val canonicalTitle = if (lyricOwnedForItem) {
+            canonicalSong?.title ?: extras?.getString(METADATA_EXTRA_ORIGINAL_TITLE)
+        } else {
+            metadata.title?.toString()
+        }.orEmpty()
+        val canonicalArtist = if (lyricOwnedForItem) {
+            canonicalSong?.artist ?: extras?.getString(METADATA_EXTRA_ORIGINAL_ARTIST)
+        } else {
+            metadata.artist?.toString()
+        }.orEmpty()
+        val canonicalAlbum = if (lyricOwnedForItem) {
+            canonicalSong?.album ?: extras?.getString(METADATA_EXTRA_ORIGINAL_ALBUM)
+        } else {
+            metadata.albumTitle?.toString()
+        }.orEmpty()
+        val artworkKey = metadata.artworkUri?.toString()
+            ?: metadata.artworkData?.let { "bytes:${it.size}:${it.contentHashCode()}" }
+        return MediaNotificationSnapshot(
+            startInForegroundRequired = startInForegroundRequired,
+            hasMediaItem = item != null && !activePlayer.currentTimeline.isEmpty,
+            mediaId = item?.mediaId,
+            entryToken = item?.mediaMetadata?.extras?.getString(PlayNextCommand.ENTRY_TOKEN),
+            playbackState = activePlayer.playbackState,
+            playWhenReady = activePlayer.playWhenReady,
+            isPlaying = activePlayer.isPlaying,
+            playbackSuppressionReason = activePlayer.playbackSuppressionReason,
+            canPlayPause = activePlayer.isCommandAvailable(Player.COMMAND_PLAY_PAUSE),
+            canSkipPrevious = activePlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS) ||
+                activePlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM),
+            canSkipNext = activePlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) ||
+                activePlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM),
+            hasPrevious = activePlayer.hasPreviousMediaItem(),
+            hasNext = activePlayer.hasNextMediaItem(),
+            shuffleModeEnabled = activePlayer.shuffleModeEnabled,
+            repeatMode = activePlayer.repeatMode,
+            customLayoutRevision = notificationCustomLayoutRevision,
+            artworkKey = artworkKey,
+            canonicalTitle = canonicalTitle,
+            canonicalArtist = canonicalArtist,
+            canonicalAlbum = canonicalAlbum,
+            playbackSpeed = activePlayer.playbackParameters.speed,
+        )
     }
 
     private inner class MediaSessionCallback : MediaLibrarySession.Callback {
@@ -5474,6 +5565,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private var lyricInteractive = true
     private var watchingLyricPower = false
     private var lastLyricsMetadataEnabled: Boolean? = null
+    private val notificationLyricGate = MediaNotificationLyricGate()
+    private var notificationCustomLayoutRevision = 0L
     private val lyricPowerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!watchingLyricPower) return
@@ -5537,6 +5630,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
             }
             if (song != null) publishCanonicalSessionIdentity(song)
+        }
+        if (!delivery.suppressPhoneNotificationLyrics && notificationLyricGate.consumeDeferredRefresh()) {
+            triggerNotificationUpdate()
         }
         if (player.isPlaying && delivery.needsTiming) startBluetoothLyricsLoop()
         else stopBluetoothLyricsLoop()

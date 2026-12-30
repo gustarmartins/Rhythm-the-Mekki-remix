@@ -18,32 +18,62 @@ class MediaLyricsDeliveryTest {
 
     @Test
     fun originalTimingIsUnchangedWhenTheOptionIsOff() {
-        assertTrue(delivery(pause = false).metadata)
-        assertTrue(delivery(pause = false, interactive = true).metadata)
-        assertTrue(delivery(interactive = true).metadata)
+        val asleepOff = delivery(pause = false)
+        assertTrue(asleepOff.metadata)
+        assertTrue(asleepOff.notification)
+        assertFalse(asleepOff.suppressPhoneNotificationLyrics)
+
+        val awakeOff = delivery(pause = false, interactive = true)
+        assertTrue(awakeOff.metadata)
+        assertTrue(awakeOff.notification)
+        assertFalse(awakeOff.suppressPhoneNotificationLyrics)
+
+        val awakeOn = delivery(interactive = true)
+        assertTrue(awakeOn.metadata)
+        assertTrue(awakeOn.notification)
+        assertFalse(awakeOn.suppressPhoneNotificationLyrics)
     }
 
     @Test
     fun sleepingStopsTheTimerOnlyWhenNoConsumerNeedsIt() {
-        assertFalse(delivery().needsTiming)
+        val asleep = delivery()
+        assertFalse(asleep.needsTiming)
+        assertFalse(asleep.notification)
+        assertFalse(asleep.suppressPhoneNotificationLyrics)
+
         val statusOnly = delivery(broadcast = true)
         assertFalse(statusOnly.metadata)
+        assertFalse(statusOnly.notification)
+        assertFalse(statusOnly.suppressPhoneNotificationLyrics)
         assertTrue(statusOnly.broadcast)
         assertTrue(statusOnly.needsTiming)
     }
 
     @Test
     fun onlyTheActiveCompatibilityOutputKeepsItsDisplayWhileAsleep() {
-        assertTrue(delivery(compatibility = true).metadata)
-        assertFalse(delivery(compatibility = false).metadata)
-        assertTrue(delivery(compatibility = true).needsTiming)
+        val compatAsleep = delivery(compatibility = true)
+        assertTrue(compatAsleep.metadata)
+        assertFalse(compatAsleep.notification)
+        assertTrue(compatAsleep.suppressPhoneNotificationLyrics)
+        assertTrue(compatAsleep.needsTiming)
+
+        val compatAwake = delivery(interactive = true, compatibility = true)
+        assertTrue(compatAwake.metadata)
+        assertTrue(compatAwake.notification)
+        assertFalse(compatAwake.suppressPhoneNotificationLyrics)
+
+        val standardAsleep = delivery(compatibility = false)
+        assertFalse(standardAsleep.metadata)
+        assertFalse(standardAsleep.notification)
+        assertFalse(standardAsleep.suppressPhoneNotificationLyrics)
     }
 
     @Test
     fun masterOffWinsAcrossEveryDisplayAndBroadcastCombination() {
         for (i in 0..15) {
             val result = delivery(false, i and 1 != 0, i and 2 != 0, i and 4 != 0, i and 8 != 0)
-            assertEquals(MediaLyricsDelivery(metadata = false, broadcast = false), result)
+            assertEquals(MediaLyricsDelivery(metadata = false, broadcast = false, notification = false), result)
+            assertFalse(result.suppressPhoneNotificationLyrics)
         }
     }
 

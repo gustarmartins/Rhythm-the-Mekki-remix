@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tapping a search result plays that song without queueing the other results.
 
 ### Fixed
+- Keep Bluetooth compatibility lyrics updating over AVRCP while the screen is off without re-posting the phone media notification on every lyric line, and refresh the notification immediately when the screen wakes up.
 - Auto mode keeps a romanized or translated line up when it covers several original lines, instead of showing the song title.
 - Read word-timed lyrics in which several words share one timestamp. One such line made the whole file unreadable.
 - Stop re-reading the whole queue for every Bluetooth lyric line while shuffle is on.
